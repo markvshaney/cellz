@@ -1,0 +1,71 @@
+{
+  "dt": 0.05,
+  "seconds": 300,
+  "seeds": {
+    "1": {
+      "hash": "427d78e2ba9b132b",
+      "events": 0,
+      "cells": 1,
+      "food": 26,
+      "lineages": 3,
+      "checks": [
+        "3e021cfb89ddfbed",
+        "b29455f9a181f43a",
+        "2a1b5c08ab06b8b2",
+        "26cb38dc163c0b96"
+      ]
+    },
+    "7": {
+      "hash": "7cf5d1d744421faf",
+      "events": 8,
+      "cells": 2,
+      "food": 24,
+      "lineages": 5,
+      "checks": [
+        "b8b3a988a8e60535",
+        "3beef6ceff70c715",
+        "42bdfa9d7b3afd64",
+        "56a789eb62d62969"
+      ]
+    },
+    "42": {
+      "hash": "e7c54326d6e676ea",
+      "events": 3,
+      "cells": 3,
+      "food": 5,
+      "lineages": 5,
+      "checks": [
+        "4ef1a4c7a6a05b90",
+        "c4d5863c5488370c",
+        "adf2bb25d7c5f023",
+        "f4281202169c25c4"
+      ]
+    },
+    "poked-1": {
+      "hash": "fd2c388d6308617b",
+      "events": 4,
+      "cells": 0,
+      "food": 30,
+      "lineages": 10,
+      "checks": [
+        "0edc9a24fd9057d2",
+        "05f17290bccfd3fc",
+        "63ecbdefb0228f54",
+        "fd2c388d6308617b"
+      ]
+    },
+    "poked-7": {
+      "hash": "59b4f3a334a1b230",
+      "events": 6,
+      "cells": 0,
+      "food": 30,
+      "lineages": 8,
+      "checks": [
+        "f7339e19b2048cf2",
+        "d562b25ccb3cdb24",
+        "3ee5c9c743132b06",
+        "59b4f3a334a1b230"
+      ]
+    }
+  }
+}

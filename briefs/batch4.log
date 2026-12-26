@@ -1,0 +1,302 @@
+Query: # Batch 4 — measurement (PRD C) and the RNG stream
+
+Work in `/home/bh/games/cellz`. Read `Cellz-DESIGN.md` (especially the batch 2 
+and batch 3
+sections), then `cellz-game.html`, then `harness/conformance.js` and 
+`harness/golden.js`.
+Baseline: conformance 135, pref 12, ui 61, golden 6, all green, build 
+`batch3-2026-12-06`.
+
+Two parts, **in this order**. Part B must not change behaviour at all; part A is
+the one
+deliberate change, and it is only about which numbers the random stream 
+produces.
+
+## Part B first — energy accounting (PRD C)
+
+Goal: every joule in and out, per cell and per class, so a balance change can be
+read off one run
+instead of inferred from thirty.
+
+1. Route **every** energy mutation in the simulation through two helpers:
+   `gain(c,amount,src)` and `spend(c,amount,src)`. The sites today:
+   cooperation share (`c.e-=t; o.e+=t`), strike cost / bite payout / prey loss, 
+per-frame upkeep
+   drain, plant and carrion intake, toxin damage, parasite self-cost and 
+parasite drain, the
+   `learn()` floor refill, and the division cost. If you find another `c.e` 
+write in the sim, route
+   it too. Rendering, the inspector and the parameter boxes never write energy.
+2. Sources and sinks, fixed vocabulary: in — `plant, carrion, prey, coop, learn,
+parasite`; out —
+   `upkeep, strike, bite, toxin, coop, parasite, divide, death`. `bite` is the 
+energy a prey cell
+   loses to the bite; `death` is energy still held when the cell is reaped. 
+Attribute to the class
+   the cell has at the moment of the event (`diet(c)`), not to its eventual 
+class.
+3. Keep a **per-cell frame ledger**: at the top of the cell's turn record 
+`c.e0`, accumulate
+   `_in`/`_out` through the helpers, and expose `econCheck()` (harness-only, no 
+cost in play) that
+   walks every live cell and returns the list of cells where
+   `|c.e - c.e0 - (c._in - c._out)| > 1e-6`. It must be empty after every frame 
+of a long run,
+   with predators, parasites, cooperation, toxin, carrion and division all 
+present.
+4. Rolling 30-second window per class, in `E/s`: a compact `#econ` row under the
+field, same
+   pattern as `#prey` (10 px, one row, no wrapping past the field width). Text 
+per class glyph:
+   `● +1.2 ▲ −0.4 ◆ −2.1 ★ —` and a trailing `E/s 30s`. Absent class = `—`. It 
+must not push
+   the field shorter than it is now by more than 24 px at 430×900.
+5. Harvest window: `econWindow()` returns the same numbers for the harness, plus
+per-class
+   cumulative totals since `init()`; `econReset()` clears everything. Export 
+both.
+
+**Acceptance for part B: golden hashes must still match exactly** (all six 
+checks). Nothing in this
+part may consume a random number, move an energy value, or reorder anything.
+
+## Part A second — the RNG stream
+
+`farHue()` today tries 72 candidate hues and draws `R(-2,2)` for each; 
+`newRoot()` draws one more.
+So a Spawn or Restart tap shifts every later random number, and "same seed, same
+taps" is not
+reproducible.
+
+1. `farHue(from, id)` must use its **own** generator — `mulberry32` seeded from 
+`from` and `id` —
+   never the global stream. Keep the search and the scoring exactly as they are;
+only the source of
+   the ±2 jitter changes.
+2. `newRoot()` picks its base hue deterministically from the root count (`golden
+angle`,
+   `(rootCount * 137.508) % 360`) instead of `R(0,360)`.
+3. Result: creating a lineage must not change the global stream. Prove it with a
+harness assertion:
+   record 10 `R()` values, reset the seed, create three lineages and two roots, 
+then the next 10
+   `R()` values must be identical.
+
+## Proofs required in this batch
+
+- `hue is cosmetic`: run a world 150 steps, hash it, replace every `lins.hue` 
+with a random
+  value, hash again — identical. Add it permanently to `conformance.js`. This is
+what licenses
+  recapturing the golden file: hue changes cannot move the ecology.
+- **Recapture the golden file last**, with `node harness/golden.js --capture`, 
+and say in the doc
+  that the hashes changed only because the stream is no longer consumed by 
+colour. Include the new
+  hash table.
+- A deliberate out-of-band `c.e+=5` in a scratch copy must make `econCheck()` 
+report the cell —
+  prove the detector bites, then revert.
+
+## Constraints
+
+- One HTML file, no dependencies, no build step, no `localStorage`, no 
+`alert`/`confirm`/`prompt`.
+- Mobile layout intact: `#econ` is `flex:none`, capped, one row at 430 px.
+- Light and dark both work; the canvas stays dark.
+- Update `Cellz-DESIGN.md`: a "2026-12-06 batch 4" section, the new counts, the 
+`#econ` row in the
+  layout section, `econCheck`/`econWindow`/`econReset` in the checks section, 
+and the recaptured
+  golden table.
+- Do not touch the three `TODO(PRD D)` items; do not tune any number.
+
+## Report
+
+Per part: what you changed, the evidence it is silent (part B) or intentional 
+(part A), the new
+suite counts, the golden table, and anything that surprised you.
+
+
+────────────────────────────────────────
+☤ Hermes
+I'll start by reading the design doc and the source files.
+────────────────────────────────────────
+
+🐍 Exec from hermes_tools import read_file, terminal  0.2s
+📖 Read Cellz-DESIGN.md
+📖 Read cellz-game.html
+📖 Read conformance.js
+📖 Read golden.js
+🐍 Exec from hermes_tools import terminal, read_file  12.2s
+📖 Read ui.js
+
+────────────────────────────────────────
+☤ Hermes
+Baseline confirmed (135/12/61/6 green, hashes match). Now Part B — energy accounting. First the CSS/HTML row and the accounting core.
+────────────────────────────────────────
+
+🐍 Exec from hermes_tools import read_file, patch  0.1s
+  ⟳ compacting context…
+🗜️ Compacting context — summarizing earlier conversation so I can continue...
+🐍 Exec from hermes_tools import search_files
+📖 Read cellz-game.html L60-73
+🐍 Exec from hermes_tools import patch
+🐍 Exec from hermes_tools import read_file
+🐍 Exec from hermes_tools import read_file
+🐍 Exec from hermes_tools import read_file, search_files
+📖 Read cellz-game.html L190-221
+🐍 Exec from hermes_tools import search_files  0.2s
+🐍 Exec from hermes_tools import patch
+🐍 Exec from hermes_tools import patch  0.4s
+📖 Read cellz-game.html L785-802
+🐍 Exec from hermes_tools import patch
+📖 Read cellz-game.html L850-861
+📖 Read cellz-game.html L861-866
+🐍 Exec from hermes_tools import search_files
+🐍 Exec from hermes_tools import read_file
+📖 Read conformance.js L1-40
+🐍 Exec from hermes_tools import patch  0.3s
+🐍 Exec from hermes_tools import terminal  6.3s
+📖 Read conformance.js L440-489
+🐍 Exec from hermes_tools import patch  0.2s
+🐍 Exec from hermes_tools import terminal  2.2s
+🐍 Exec from hermes_tools import terminal  4.8s
+📖 Read ui.js L1-70
+📖 Read ui.js L180-219
+🐍 Exec from hermes_tools import patch
+🐍 Exec from hermes_tools import terminal  0.2s
+🐍 Exec from hermes_tools import terminal  0.4s
+🐍 Exec from hermes_tools import terminal  0.1s
+🐍 Exec from hermes_tools import terminal  0.2s
+✍️ Write /home/bh/.hermes/profiles/loki-game/cache/scratch/econ-measure.js
+│ profiles/loki-game/cache/scratch/econ-measure.js
+│ @@ -0,0 +1,43 @@
+│ +// Measure the #econ row at 430x900 through CDP on a throwaway headless Chromium.
+│ +const { spawn } = require('child_process');
+│ +const fs = require('fs');
+│ +const path = require('path');
+│ +const CHROME = '/home/bh/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome';
+│ +const PORT = 9333;
+│ +const udd = fs.mkdtempSync('/home/bh/.hermes/profiles/loki-game/cache/scratch/ec-');
+│ +const chrome = spawn(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
+│ +  `--remote-debugging-port=${PORT}`, `--user-data-dir=${udd}`, '--window-size=430,900',
+│ +  'about:blank'], { stdio: 'ignore' });
+│ +const sleep = ms => new Promise(r => setTimeout(r, ms));
+│ +(async () => {
+│ +  let list;
+│ +  for (let i = 0; i < 60; i++) {
+│ +    try { list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json(); if (list.length) break; } catch (e) {}
+│ +    await sleep(200);
+│ +  }
+│ +  const ws = new WebSocket(list[0].webSocketDebuggerUrl);
+│ +  let id = 0; const pend = new Map();
+│ +  ws.onmessage = ev => { const m = JSON.parse(ev.data); if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } };
+│ +  await new Promise(r => ws.onopen = r);
+│ +  const send = (method, params = {}) => new Promise(r => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+│ +  await send('Emulation.setDeviceMetricsOverride', { width: 430, height: 900, deviceScaleFactor: 1, mobile: true });
+│ +  await send('Page.enable');
+│ +  await send('Page.navigate', { url: 'file:///home/bh/games/cellz/cellz-game.html' });
+│ +  await sleep(1200);
+│ +  const expr = `(()=>{
+│ +    const w=document.getElementById('wrap'), e=document.getElementById('econ');
+│ +    const withRow=w.getBoundingClientRect().height;
+│ +    const h=e.getBoundingClientRect().height, sw=e.scrollWidth, cw=e.clientWidth;
+│ +    const lines=Math.round(h/ (parseFloat(getComputedStyle(e).fontSize)*1.2));
+│ +    e.style.display='none';
+│ +    const without=w.getBoundingClientRect().height;
+│ +    e.style.display='';
+│ +    return JSON.stringify({withRow:+withRow.toFixed(1),without:+without.toFixed(1),cost:+(without-withRow).toFixed(1),
+│ +      econH:+h.toFixed(1), scrollW:sw, clientW:cw, overflow:sw>cw, lines, text:e.textContent.trim(),
+│ +      bodyH:document.body.getBoundingClientRect().height});
+│ +  })()`;
+│ +  const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true });
+│ +  console.log(r.result.result.value);
+│ +  ws.close(); chrome.kill('SIGKILL');
+│ +  process.exit(0);
+│ +})().catch(e => { console.error(e); chrome.kill('SIGKILL'); process.exit(1); });
+🐍 Exec from hermes_tools import terminal  2.4s
+
+────────────────────────────────────────
+☤ Hermes
+Part B measured: field cost 15 px at 430×900, one line, no overflow. Now the required out-of-band detector proof on a scratch copy.
+────────────────────────────────────────
+
+🐍 Exec from hermes_tools import terminal, write_file  0.2s
+
+────────────────────────────────────────
+☤ Hermes
+Detector bites (residual exactly +5 on all three cells). Now Part A — the RNG stream.
+────────────────────────────────────────
+
+🐍 Exec from hermes_tools import patch  0.2s
+🐍 Exec from hermes_tools import patch
+🐍 Exec from hermes_tools import terminal  2.0s
+🐍 Exec from hermes_tools import terminal  5.0s
+🐍 Exec from hermes_tools import terminal  8.6s
+🐍 Exec from hermes_tools import patch, terminal  6.9s
+🐍 Exec from hermes_tools import write_file, terminal  9.7s
+🐍 Exec from hermes_tools import search_files  0.2s
+👁️ Vision Is there a compact single-line energy row (glyphs with E/s values, ending 'E/s 30s') just above the button bar, and does the layout look intact with no wrapping or overlap?  4.2s
+🐍 Exec from hermes_tools import read_file, search_files  0.1s
+🐍 Exec from hermes_tools import read_file
+  ⟳ compacting context…
+🗜️ Compacting context — summarizing earlier conversation so I can continue...
+⚠️  Session compressed 2 times — accuracy may degrade. Consider /new to start fresh.
+🐍 Exec from hermes_tools import patch
+🐍 Exec from hermes_tools import patch  0.3s
+🐍 Exec from hermes_tools import read_file
+🐍 Exec from hermes_tools import patch
+🐍 Exec from hermes_tools import patch, terminal  6.7s
+🐍 Exec from hermes_tools import read_file, search_files
+🐍 Exec from hermes_tools import read_file
+🐍 Exec from hermes_tools import terminal
+
+────────────────────────────────────────
+☤ Hermes
+Batch 4 is done and green. Build now reads batch4-2026-12-06.
+
+PART B — energy accounting (PRD C)
+
+What changed
+- Two helpers, gain(x,amount,src) / spend(x,amount,src), both funnelling into one econMove(). A grep of the extracted sim shows exactly one remaining x.e+= — the line inside econMove itself; nothing else writes energy. Sites routed: cooperation share (both sides, coop), strike cost (strike), prey loss (bite), hunter payout (prey), per-frame upkeep (upkeep), plant and carrion intake, toxin damage (toxin), parasite self-cost and parasite drain (parasite), the learn() floor refill (learn), division cost (divide), and whatever a cell still holds when reaped (death). Class attribution is diet(x) at the instant of the event.- Frame ledger: mk() sets e0/_in/_out; the ledger zeroes c.e0 at the top of each turn. econCheck() returns cells where |e − e0 − (_in − _out)| > 1e-6.- econWindow() → {span, window, rates, totals} per class (net E/s over the rolling window plus cumulative totals and a per-source breakdown since init()); econReset() clears both and is called from init().
+- #econ row under the field: ● +1.2  ▲ −0.4  ◆ −2.1  ★ —  E/s 30s, flex:none, 10 px, nowrap, var(--mut) so both themes work.
+
+Evidence it is silent
+- After every Part B edit the golden suite still printed golden: all seeds match against the untouched batch-2/3 golden.json — all six checks, including the two poked runs.
+- Detector bites, proved on a scratch copy (not in the shipped file): one c.e += 5; appended to move() makes econCheck() report all three founders with residual exactly 5.0; remove it and the ledger closes again.
+- Layout measured, not assumed: headless Chromium at 430×900 mobile emulation reports the row 15 px tall, one line, scrollWidth == clientWidth, and field height 660 → 645 with the row removed. Under the 24 px budget. A live page at 430×900 shows ● —  ▲ −1.7  ◆ —  ★ —  E/s 30s with no console exceptions and three founders alive.
+
+PART A — the RNG stream
+
+What changed
+- farHue(from,id) now runs the identical 72-candidate search and scoring off a private mulberry32 seeded from from and id; only the ±2 jitter source moved.
+- newRoot() takes (rootCount * 137.508) % 360 as its base hue instead of R(0,360).Evidence it is intentional, and that it is the only change- New conformance block: ten R() values after setSeed+init equal the ten after reset + three newLineage calls + two newRoot calls.
+- hue is cosmetic, permanent in conformance: a 150-step world hashes identically before and after every lins[i].hue is overwritten with synthetic values (no R() involved), and then a further 150 steps matches an untouched world's trajectory. This is what licenses the recapture.
+- Before Part A, golden matched; after it, all five hashes moved, as expected.Suite counts
+- conformance 146 (was 135), pref 12, ui 64 (was 61), golden 6/6. Total 222 assertions, from a baseline of 208.
+
+Golden table (recaptured with node harness/golden.js --capture, then re-run clean)
+
+    run       batch 3 hash        batch 4 hash        cells, events
+    seed 1    6b1d723c75383520    c59ed1afd433e371    10, 279
+    seed 7    81a218e1eadf7681    9148b45a4c71a6fa    12, 320
+    seed 42   a9c1d9deaaa42e94    cc6b78937dc4f2df     8, 330
+    poked 1   0d233c8370ba5ed5    4118a63ff7d231c3    28, 375    poked 7   9061d7be34f9b0f0    5dd21c376ee67535    10, 222
+    Restart replay: PASS
+
+The doc says plainly that the hashes moved only because the stream is no longer consumed by colour.
+
+Docs: Cellz-DESIGN.md gains a "2026-12-06 batch 4" section (vocabulary table, ledger, window, the RNG change, the old→new hash table), the #econ row in Layout, the three helpers in the code table, updated counts 146/12/64 and 222 total, and a note on the batch-3 sentence that the tap-shift was still open.
+
+Surprises- Poked-1 goes from 0 surviving cells to 28. That is not a behaviour regression: shifting the stream shifts the whole world, and that arm's whole trajectory is re-drawn. The Restart-replay check is there precisely so the new file can't hide a non-determinism.
+- Players gain nothing from Part A directly except reproducibility — the visible hue sequence for a given seed changes, which is the one cosmetic difference in the batch.
+- death is a sink, so a world's cumulative ledger never sums to zero; that is intended and the doc states it.
+────────────────────────────────────────
+
+Resume this session with:
+  hermes --resume local-927b2d96134eea3177588d84e515733e7df97f86322abb0a57064224f2699197 -p loki-game
+
+Session:        local-927b2d96134eea3177588d84e515733e7df97f86322abb0a57064224f2699197
+Duration:       5m 2s
+Messages:       52 (1 user, 50 tool calls)

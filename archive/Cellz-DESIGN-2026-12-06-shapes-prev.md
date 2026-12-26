@@ -1,0 +1,252 @@
+# Primordial: design doc and agent instructions
+
+Primordial is a 2D browser game. A colony of cells learns capabilities under environmental pressure. Each time a cell learns a capability, its appearance changes and it divides. A cell can hold 12 levels in total, so no cell can master everything: it specialises. The player shapes the environment (food, toxins, drought, parasites) and observes. The player does not choose what cells learn.
+
+The whole game is one file, `cellz-game.html` (about 37 KB, vanilla JS, canvas, no libraries).
+
+## Agent instructions
+
+- Keep everything in one HTML file. Do not add external scripts, fonts, or images.
+- Do not use `alert`, `confirm`, `prompt`, or `window.print`.
+- Do not use localStorage unless asked. All state lives in memory.
+- Capabilities are data-driven. To add one, edit the tables in the section "Adding a capability". Avoid hard-coding capability names elsewhere.
+- Preserve the mobile layout: the page is a flex column (header, field, inspector, data panel, slider block, button bar) and must fit a phone screen. The field is the only flexible row (`flex:1;min-height:0`); every panel below it is `flex:none` and capped so it cannot squeeze the field out.
+- Keep light and dark mode working. The UI colors are CSS variables on `:root`. The canvas background is always dark.
+- After a change, mentally run the first 60 seconds: three founders (lean -0.35, 0, +0.35, three root families `1`/`2`/`3`), 20 food, hunger, learns Motility, divides.
+
+## Lineages
+
+Lineages form a family tree. `lins[]` holds `{id, parent, hue, label, kids}`; a cell's `lin` is an index into it. The world starts with **three root lineages** — one per founder — labelled `1`, `2`, `3`; a branch of `1` is `1.1`, its branch `1.1.1`. Three roots, not one shared root: with a single founding family and 6% branching, the measured colony stayed 100% kin (14 live cells, all lineage 1, zero non-kin pairs at 300 s), so `canTarget` was false for every pair, nobody could learn or use Predation, and the omnivore menu never fired. Three roots give the field non-kin neighbours from the first frame, which is what makes the diet rules observable and gives lineage colour something to mean. A branch's hue is chosen as the point on the colour wheel furthest from every lineage already present, then nudged toward the parent's hue, so a new branch is visibly a different colour while staying derived from the family it split off. The previous rule — the parent's hue shifted by up to ±40 — measured as no colour change at all: ten lineages all landed between hue 123 and 198, inside the founder's green band, and the field looked monochrome. Measured after the fix (300 s runs at 0.5x, offline Node harness): the first branches land 90–180° from the founder, and over runs holding 8–10 lineages the closest pair of hues stayed 22–45° apart with hues spanning ~315° of the wheel. Beyond roughly a dozen lineages the wheel saturates at about 20° between neighbours — that is the geometric ceiling of 360°/(2N), not a regression.
+
+Kinship is **tree distance**, not id equality. `isKin(a,b)` is true when `lindist(a,b) <= KIN_DEPTH` (1): same lineage, parent, or child. Siblings and cousins are not kin. This one predicate drives who may bite whom (`canTarget`), threat detection, and the Cooperation pressure (`kin>=2`), so a mother can never eat the lineage her daughter founded. A root-wide rule (every two cells kin) was rejected: it would switch Predation off entirely for the whole field, and the three-root start already keeps families apart. Distances are cached per lineage pair (`lcache`).
+
+## Core concepts
+
+**Capability.** A skill a cell can learn, level 0 to `MAX` (3). There are 8:
+
+| Key | Name | Prerequisites | Pressure that fills its meter | Effect | Look |
+|---|---|---|---|---|---|
+| motil | Motility | none | Low energy; standing in toxin | Speed +7 per level; costs 0.3 energy/s per level | Green flagella trailing behind |
+| sense | Sensing | none | Low energy | Steers toward food within 40 + 35 per level px | White eyespots at the front |
+| meta | Metabolism | none | Low energy | Energy drain x0.72 per level; +3 energy per food; speed +1.5 | Golden inner rings |
+| def | Defense | none | Standing in toxin; being attacked | Toxin damage x0.5 per level; attack damage x0.7 per level | Blue shell |
+| pred | Predation | sense, motil | Low energy with prey of a class this diet may eat in range | Hunts cells of the classes its diet is allowed to eat (see below) | Red spikes at the front |
+| coop | Cooperation | sense | Two or more kin within 60 px | Shares energy; trades capabilities | Pink links between cooperators |
+| reason | Reasoning | sense | Energy above 45 while having sense (Metabolism not required) | Avoids toxin; each level cuts learning thresholds by about 25% | Violet nucleus |
+| tool | Tool use | reason | Food count below 10 while having reasoning | Food pickup reach +5 px per level | Orange arm |
+
+**Pressure meter.** Each cell has `pr[cap]`, a number that rises while the pressure condition holds. Meters fill even if the capability is locked by prerequisites.
+
+**Level budget.** A cell may hold at most `BUDGET` = 12 levels in total across the eight capabilities (24 if every one were maxed). `can()` is the single gate, so learning, the division mutation and `give()` all stop at the budget. A cell can master roughly four capabilities and must specialise in whatever the environment pressured it toward; the tree overlay and the inspector both state the budget, and the inspector says "no level budget left" instead of drawing a meter once it is spent.
+
+**Learning.** In `step()`, for each capability in `CAPS` order, if `can(cell, cap)` (below max level, prerequisites met, and level budget left) and `pr[cap] > (8 + 5 * level) / (1 + 0.25 * reasoning level)`, then call `learn()`: level +1, meter reset to 0, flash, toast, energy raised to at least 30, then `divide(cell, false)`.
+
+**Division.**
+1. After learning a capability (no random mutation).
+2. When energy is above 85 (daughter has a 15% chance of a +1 random mutation in an allowed capability).
+3. Energy is split equally. Daughter inherits capabilities, starts with empty meters, appears within 6 px, generation +1 (the parent's generation is unchanged). It does not act in the frame it is born; its first turn is the following frame.
+4. 6% chance the daughter founds a new lineage, a child branch of the parent's (see **Lineages** below). Otherwise it keeps the parent's lineage.
+5. No division at the population cap (`POP` = 70).
+
+**Acquiring and trading** (`give(a, b)` copies one capability level from a to b where a is higher and b already meets that capability's prerequisites):
+- Cells within 16 px: if both have Cooperation, 15% per second chance of a two-way trade (`.075` per ordered pair, as each pair is visited twice). If not, 1% per second chance that the cell acquires a capability from the other.
+- Predator hit: 25% chance the predator absorbs a capability from its prey.
+
+A level is never gifted or absorbed ahead of its prerequisites: `give()` filters on `can(b, cap)`, the same test that gates learning, so a cell with no Sensing and no Metabolism cannot be handed Reasoning. Pressure meters are not transferred, so the receiver still has to fill its own meter before that level can go higher.
+
+**Predation and the food web.** There are four classes and two grades of carnivore. A cell may only bite a cell of a class its own menu lists, and never its own lineage:
+
+| Class | Eats (by force) | Also eats | Cannot eat |
+|---|---|---|---|
+| herbivore | nothing | plants | any animal, carrion |
+| omnivore | herbivores, other-lineage omnivores | plants, carrion | secondary, apex |
+| secondary carnivore | herbivores, omnivores, other-lineage secondaries | carrion | plants, apex |
+| apex carnivore | herbivores, omnivores, secondaries, other-lineage apexes | — | plants, carrion |
+
+`EATS` and `canEatCell(a,b) = a.sk.pred>0 && a.lin!==b.lin && EATS[diet(a)].includes(diet(b))` are the single rule behind threat detection, prey targeting, and the bite itself, so what the inspector says a cell eats is exactly what it can bite. Plants and carrion are two separate gates: `eatsPlant(c)` is herbivore or omnivore, `eatsCarrion(c)` is omnivore or secondary. Cannibalism is real but stops at the family: a predator eats another lineage's predator and never its kin.
+
+**Plants are digested by yield.** `PLANT_YIELD = {herbivore 1, omnivore 1, secondary 0.5, apex 0}` scales the value of a plant pellet, and `eatsPlant(c)` is simply `PLANT_YIELD[class] > 0`. A new secondary can scrape a living at half value while it builds its hunting, which removes the cliff where one Predation level banned plants outright; the apex stays a hard specialist. The inspector reads `plants (half value)`.
+
+**Every death leaves carrion.** Starvation, toxin, parasite, or a bite — whatever ends a cell, one `CARRION` pellet appears where it died (capped at `CARCAP` carrion pellets, counted separately from plants). Scavengers therefore live off all mortality in the world, not just kills. A pellet settles `SETTLE=2` s before it can be eaten and rots after 25 s.
+
+A bite needs Predation above 0, a cooldown of 0, energy above `PRED_COST=8`, **energy below 70** (a fed hunter does not strike), and the target inside `r + rad(prey) + 4` px. It deals `26 × 0.7^armour × (1 + 0.15·pred)` damage and returns 90% of it; the prey's Defense meter gains 6. `armour` is the prey's Defence level, scaled by `PIERCE[class]`: **apex 0.5** (it counts half the shell — a hunter with no plants and no carrion has nothing to fall back on) and **secondary 0.85** (it cracks part of it, so a generalist hunter can make a slower living on armoured prey instead of being shut out). Grazers pierce nothing. Cooldown is `(1.5 + 3·min(1, e/85)) × STRIKE[class]` s — **satiation** (the fuller the hunter, the longer it waits) with a class weighting: apex 0.55, secondary 0.8, everyone else 1. A specialist killer recovers faster than a scavenger. The cooldown is per cell, not per lineage: a predator that divides hands its daughter a fresh 0 s cooldown, so two cells can hit the same prey quickly.
+
+**Cooperation.** Cells with Cooperation within 45 px move energy from richer (more than 15 above) to poorer at 3 x level per second.
+
+**Parasites.** A parasite is not a cell. It has no capability table, cannot learn, trade or divide, does not count toward `POP`, and is not drawn as a colony member. The player releases one per tap with the Parasite button. A parasite swims at 26 px/s toward the nearest cell within 400 px and latches when it is within the host's radius + 9 px. While latched it drains 3.5 x 0.5^host Defense energy per second, converts 80% of that to its own energy, and adds 2 per second to the host's Defense meter — so being parasitised is itself the pressure that teaches Defense. It loses 0.6 energy/s of its own and dies at 0; above 90 energy it splits into a second parasite while `PARCAP` = 12 is not reached; when its host dies it re-targets the nearest surviving cell. Constants: `PARCAP`, `PAR_HOST`, `PAR_SELF`.
+
+**Energy.** Start 60. Drain 2.2 x 0.72^Metabolism + 0.3 per Motility level, per second. Food gives 22 + 3 per Metabolism level. A cell dies at 0 energy. Toxin zones deal 9 x 0.5^Defense per second.
+
+**Environment.** Food spawns randomly at the **Seeding** rate (default 40 plants/min, i.e. one per 1.5 s; cap 30) unless Drought is on. The Seeding slider changes that rate live, and the **Start food** slider sets how many pellets `init()` lays down at Restart (default 20, range 0–80). Player taps: Food (6 pellets; ignored above 60 plants), Toxin (radius 45, lasts 30 s), Parasite (one parasite at the tap point). Toxin fades visually over its life.
+
+## Code layout (`cellz-game.html`)
+
+| Area | What is there |
+|---|---|
+| `<style>` | Theme variables, layout, inspector (`#insp`), tree (`#tree`), speed dial (`#spd`) |
+| Tables | `CAPS`, `NM` (names), `REQ` (prerequisites), `MAX`, `POP`, `BUDGET`, `COL` (colors), `POS` (tree node positions), `PARCAP`, `PAR_SELF`, `PAR_HOST`, `PROF` (the four class profiles), `KNOTS`, `EATS` (the food web), `STRIKE` (class strike-cooldown multipliers), `PIERCE` (armour a class's bite must cut through), `CARRION_GAIN` (carrion value by class) |
+| State | `cells`, `food`, `tox`, `pars`, `tool`, `sel`, `speed`, `drought`, `treeOpen`, `initFood`, `seedRate`, `hist`, `histT` |
+| Helpers | `mk` (new cell), `mkPar` (new parasite), `init`, `toast`, `lv` (levels held), `can`, `rad`, `sample` (one lineage-history sample) |
+| Rules | `divide`, `learn`, `give`, `step(dt)` (all simulation logic, including the parasite loop) |
+| Drawing | `draw`, `drawSel`, `tri`, `drawChart` (stacked lineage populations) |
+| UI | `renderInsp` (cell inspector), `renderTree`, `ui` (top stats + bottom data panel), the pointer handler, button and slider handlers |
+| Loop | `loop`: scales time by `speed`, splits large steps into pieces of at most 0.05 s |
+
+A cell is `{x, y, a (heading), e (energy), sk (capability levels), pr (pressure meters), hit, cd (attack cooldown), gn (generation), fl (flash), lin (lineage), bias (innate lean), cls (class)}`. `cls` is set from the genome at birth and only ratchets up. A parasite is `{x, y, a, e, host}`.
+
+## Layout
+
+One column, top to bottom: header, the field (`#wrap`, `flex:1` with `min-height:0`), the inspector, the data panel (`#data`: info line, capability totals, lineage chart, legend), the slider block, the button bar. Two rules keep the field and the data panels from colliding:
+
+- **The data panel is a measured block, not a caption.** `#data` is `flex:none`, capped at `max-height:26vh` with its own scroll, and holds three readouts stacked: a one-line world state (`N cells · gen G · L lineages · class mix · N plants · carrion · parasites · seeding rate`), the capability totals, and a stacked-area chart of living cells per lineage (one sample per simulated second, a ~160 s window) with a hue chip and current count per lineage beneath it. The chart colours are the lineage hues the cells are drawn in, so a band on the chart and a cluster in the field are the same family. Sampling and drawing are separate: `sample()` runs inside `step()` on accumulated simulated time, `drawChart()` runs with the other panels on the 10-frame UI tick.
+
+- **The inspector is in the flow, not over the field.** It used to be `position:absolute; bottom:8px` inside `#wrap`, which put a ~250 px panel on top of the bottom third of the field on a phone — the thing the player is steering was hidden behind the thing describing it. It now sits below the field and takes its own height, capped at `max-height:26vh` with its own scroll, and `flex:none` so it never squeezes other rows. The tree overlay stays absolute: it is a deliberate modal, and tapping closes it.
+- **`body` is `100dvh`, and the field re-measures its own box.** `height:100dvh` (with a `100%` fallback) tracks the visual viewport as phone browser chrome slides in and out, instead of overflowing under it. `rs()` is called from a `ResizeObserver` on `#wrap` as well as on `window.resize`, because opening the inspector changes `#wrap`'s height without a window resize — without it the canvas keeps a stale backing store and the world is drawn at the wrong scale until the next rotation.
+
+- **The inspector is never absent when it is armed.** Arming Inspect shows the panel immediately with a one-line prompt; tapping a cell replaces the prompt with the readout; the readout survives a switch to another tool and a stray tap on empty space (it toasts "tap a cell to inspect it" instead of clearing the selection). Three ways out, all cheap: the `×` in the panel's top-right corner, pressing the armed **Inspect** button a second time, or **Restart**. Closing also puts Inspect down (the tool falls back to Food) so the next tap on the field plants food instead of selecting. A selected cell that dies reads "This cell has died". A panel that silently disappears reads as a missing feature, which is what a reload used to look like.
+
+The world is the canvas rectangle (`W`,`H`), so changing the field's shape changes the world: cells are clamped back inside the new bounds on the next step, and closing the inspector gives the space back.
+
+## Controls
+
+- Buttons: Food, Toxin, Parasite (release one parasite per tap), Inspect (tap a cell), Drought (toggle), Tree (toggle overlay), Restart. The bar wraps to two rows on a phone.
+- Sliders: Speed (0.1–3x, default 0.5x); Start food (0–80 pellets `init()` lays down, default 20, takes effect on Restart); Seeding (5–120 plants/min, default 40 = one per 1.5 s, live). Seeding is the world's income knob, so it changes carrying capacity; a run's ecology depends on it.
+
+## Adding a capability
+
+1. Add its key to `CAPS` (order matters: earlier ones are checked for learning first).
+2. Add entries in `NM`, `COL`, and `POS` (and `REQ` if it has prerequisites).
+3. Add its pressure rule in `step()` where the other `c.pr.*` lines are.
+4. Add its effect in `step()`.
+5. Add its look in `draw()`.
+
+The inspector and tree read the tables, so they update automatically.
+
+## Diet is a spectrum
+
+A cell is not "predator" or "grazer" by a flag; it sits on a spectrum, and both its genome and its world push it along that spectrum.
+
+- **Innate lean.** Every cell carries `bias` in −1…+1, inherited with ±0.14 drift per division. It multiplies the pressure that would teach Predation (`×(1+bias)`) and the pressure that would teach Metabolism/Tool use (`×(1−bias)`), so two cells in the same spot learn different things.
+- **Environment gates the learning.** Grazing is learned while plants are plentiful (`plantsN>4`). Predation is learned only when potential prey is in range **and** plants are thin (`plantsN<12`) or the cell is starving (`e<25`). Being crowded by kin no longer teaches Predation — only non-kin count as prey pressure. This is what stops a grazer colony from turning into a hunter colony just by being dense.
+- **Capabilities gate the economics.** A herbivore or omnivore eats plants; a secondary or apex does not — a plant pellet is food only for `eatsPlant(c)`. Each Predation level also costs `PRED_UPKEEP` energy per second whether or not the cell is hunting, and an apex pays above all: it can eat neither plants nor carrion, so every joule it spends on upkeep has to come from a fresh kill. Predation therefore has to pay for itself; it is not a free extra income stream.
+- **Reading it.** `dscore(c) = 1.5·pred − (meta + tool) + 0.6·bias`. `clsFrom(d)` maps it to a class: `≥2.5` apex, `≥1.5` secondary, `≤−1` herbivore, else omnivore. The inspector shows the cell's class and innate lean; the stats bar counts the colony by class.
+- **Class is a ratchet for armed cells.** A cell with no Predation follows its dscore, with one commitment rule: it is a herbivore only when dscore <= -1 **and** it holds `HERB_META` (3) Metabolism levels; otherwise it stays an omnivore with Predation still learnable. Free drift made 85-95% of every colony herbivore, because the founder learns Metabolism first and that closed Predation for good. Once `sk.pred>0`, `diet(c)` upgrades `c.cls` whenever the cell's current dscore would put it in a higher class, and never downgrades it. A daughter inherits her parent's earned class. Without this, an apex that learned one level of Tool use fell from dscore 3.0 to 2.0 and became an omnivore inside twenty seconds — the two-tier predator split erased itself in play. Capabilities are not lost in this world, so a class once reached stays reached. `diet(c)` is a pure read plus that one-way upgrade; nothing else assigns a class except `mk`, which sets it from the genome.
+- **Capacity follows the class.** `profw(c, s) = PROF[diet(c)][s]` — the class, not the raw dscore, decides how fast each capability is learned, so a ratcheted apex keeps apex weights even after its dscore slides back. (Interpolating on dscore let the label and the capacity disagree.) Every learning accrual is multiplied by that weight, and `profw>0` also gates `can()`, so no mutation or gift can push a cell outside its class's capability set.
+
+| Capacity | Herbivore | Omnivore | Secondary | Apex |
+|---|---|---|---|---|
+| Defense | 1.00 | 0.56 | 0.30 | 0.12 |
+| Reasoning | 0.10 | 0.55 | 0.80 | 1.00 |
+| Motility | 0.30 | 0.65 | 0.83 | 1.00 |
+| Metabolism | 0.85 | 0.50 | 0.30 | 0.15 |
+| Sensing | 0.55 | 0.58 | 0.59 | 0.60 |
+| Cooperation | 0.50 | 0.35 | 0.27 | 0.20 |
+| Tool use | 0.05 | 0.30 | 0.43 | 0.55 |
+| Predation | **0.00** | 0.50 | 0.80 | 1.00 |
+
+Herbivores are the armoured, thrifty class; apexes are the fast, clever, armed class; the secondary sits between the omnivore and the apex, paying for its weapon in Metabolism; the omnivore is the spectrum's middle, able to eat plants and carrion both. Because the Predation weight of a herbivore is exactly 0, division, gifting, and absorption can never hand a herbivore a weapon — a herbivore lineage is plants-only for good.
+
+Measured on the delivered build (headless, node harness replaying the shipped script):
+
+- **Who can bite whom:** all 16 ordered class pairs behave as the table above says, kin are never bitten, and each menu gate is checked by eating the pellet for real rather than by reading the table back (harness: 27/27; conformance 96/96).
+- **Capability build, grown alone** (120 s, plants + toxin, 4 runs per class, 10 founders each): Defense **2.27 herbivore / 0.28 omnivore / 2.75 secondary / 1.98 apex**; Reasoning+Motility **1.98 / 3.82 / 2.68 / 3.86**; Predation **0.00 / 1.07 / 2.00 / 2.05**. The hierarchy the class weights describe is what the cells actually build, and the herbivore's Predation stays exactly 0 across every run.
+- **Coexistence in one shared world** (16 runs, 150 s, 3 founders per class, plants on the shipped spawn rule): herbivore **11.8 mean cells, alive at the end 11/16**; apex **1.2, 8/16**; omnivore **1.7, 5/16**; secondary **1.8, 4/16**; all four alive at once **0/16**. Grazing plus a thin apex niche is what persists; the two middle classes do not, and no setting of the two niche levers or of the plant budget changed that (details under Known gaps). This is a regression against the three-class numbers this document used to report — see the withdrawn-claim note below.
+- **Why the current constants.** `0.7^def` instead of `0.6^def`: at 0.6, a bite on Defence-2 prey returned less than its 8-energy cost and no hunter niche could persist (carnivores 0.2 mean cells, 1/10 runs). Satiation (cooldown grows with the hunter's fullness): a fed predator stops striking, which gives prey time to recover. `STRIKE` and apex armour-piercing (`PIERCE.apex=0.5`): without them the apex starved in 2 of 3 measured worlds, because it has no plants and no carrion to fall back on.
+- **Earlier claims are superseded.** The 14-run plant-rich gradient (herbivore 13.3 > omnivore 8.5 > carnivore 5.9), the prey-rich ordering (omnivore 7.9 > herbivore 7.6 > carnivore 3.9), and the "every class alive in a majority of 12 runs" coexistence figure were all measured before the four-class food web and on a harness whose food budget and seeding did not match the shipped spawn rule. Treat them as historical. Niche claims about this game need ≥8 repeats, and the 6-run inversion episode is the reason why.
+
+## Speed is circumstantial
+
+Speed is not a gene. It is innate capability multiplied by situation, because a cell that ran at its top speed all the time would be as unreadable as one that never moved.
+
+    base = 8 + 7·Motility + 1.5·Metabolism        what the body can do
+    speed = base × factor(energy) × factor(threat) × factor(food) × factor(crowd)
+             clamped to 0.35…1.6 × base
+
+| factor | condition | effect |
+|---|---|---|
+| energy | energy < 25 | ×0.72 — starving cells crawl |
+| | energy > 70 | ×1.12 — well-fed cells sprint |
+| threat | non-kin predator within 160 px | up to ×1.35, scaled by `Motility` (legs to flee with) and by how close the predator is |
+| food | no plant within 100 px | ×1.12 — search harder |
+| | more than 3 plants within 100 px | ×0.92 — graze without moving |
+| crowd | 3–5 rivals within 120 px | ×0.92 — jostling |
+| | 6+ rivals within 120 px | ×0.82 — congestion |
+| | no rivals within 120 px | ×1.05 — roam |
+| prey | a huntable target is locked | ×1.15 — pursuit |
+
+Two consequences are deliberate. A cell with no `Motility` cannot flee well no matter how scared it is, so threat-reaction is scaled by the capability that expresses it. And crowding *reduces* speed, so a dense colony diffuses instead of turning into a faster swarm — density costs movement, which keeps a bloom from steamrolling its own food supply.
+
+Measured on one fixed genome (`sense 1, motility 2, metabolism 2, defence 1`, body 25 px/s): alone and fed **29.4**, starving **21.2** (0.72×), plant-rich **25.0** (0.85×), predator 40 px away **35.6** (1.21×), five rivals **25.8** (0.88×). The inspector reads out the current figure and the active factors, e.g. `Speed: 36 px/s (body 25, fleeing, searching)`.
+
+## Niche economics
+
+| niche | who can do it | income | cost | what makes it fail |
+|---|---|---|---|---|
+| Grazing | herbivore, omnivore | `22+3·meta` per plant pellet, reach `r+3+5·tool` | `2.2·0.72^meta + 0.3·motil + 0.3·pred` /s | depleted plant supply; low Metabolism |
+| Hunting | omnivore, secondary, apex | `0.9 × 26·0.7^armour·(1+0.15·pred)` per bite, minus `PRED_COST=8` | same drain plus its bullets | armoured prey, prey regrowth between bites (cooldown `(1.5+3·fullness)×STRIKE`), and hunger: a hunter above 70 energy will not strike |
+| Scavenging | omnivore, secondary | `CARRION=16` per pellet, ×`CARRION_GAIN` — **32 to a secondary**, 16 to an omnivore | nothing extra | a corpse rots after 25 s, and the supply is whatever mortality the world is producing |
+
+Each death — starvation, toxin, parasite or bite — drops exactly one carrion pellet, so scavenging income is proportional to total mortality in the world rather than to how many kills happen near you. A pellet settles `SETTLE=2` s before it can be eaten and rots after 25 s; carrion is capped at `CARCAP` carrion pellets, counted separately from plants pellets so it can never displace the plant supply.
+
+The carrion gate is **the class label itself**: `eatsCarrion(c)` is true for omnivore and secondary only. A herbivore does not eat carrion, does not sense it as food, and does not swim toward it — and since the herbivore archetype's Predation weight is 0, it can never become a predator that would. The first version of this rule used `sk.pred > 0` instead, and it leaked: a grazer that learned one level of Predation read as `herbivore` yet still ate carrion, because the label and the gate were two different definitions of the same idea. Derive the gate from the readout, never from a proxy the readout ignores.
+
+Digestion of *cells* is a separate menu, also class-based: `EATS` says a secondary may eat another lineage's secondary, an omnivore may not, and only an apex may eat an apex (see the food-web table above). Scavenging and killing therefore have different menus — an apex will kill an omnivore but pass over the corpse it leaves. Predation pressure uses `canTarget(a,b)` (the menu rule without the weapon requirement); `canEatCell` adds `sk.pred>0`. Using `canEatCell` for the pressure was circular and made Predation unlearnable. Pressure also used to require `dscore(c) > -2.5`, and that term was the second half of the same lockout: Metabolism is learned first because plants are everywhere, which drags dscore to -2 or lower before any non-kin prey exists to raise the pressure signal, so the gate closed in exactly the window where hunting became possible. Measured before removing it: 3 runs of 300 s, 0–2 armed cells, 0–4 strikes, all omnivore-on-omnivore. After, with three root families: 40–126 strikes per run, `omnivore→herbivore` 1–59, `omnivore→omnivore` 5–96, and secondary/apex classes appear in most runs. `profw(c,'pred')` already returns 0 for a herbivore archetype, so the digesting test is still enforced where it belongs.
+
+The apex is the sharpest test of the economics. It has no fallback income at all — no plants, no carrion — so its bite has to out-earn its upkeep on its own. At the shared strike cooldown it could not: an apex starved out of two of three measured worlds even with prey supplied. The fix was not to make prey cheap but to make the apex a specialist: `STRIKE.apex = 0.55` (it arms faster) and armour counted at half (`0.7^(def/2)` instead of `0.7^def`), because a hunter with nothing to fall back on must be able to crack a shell. With those two rules in place the apex both survives and keeps building Predation (measured below).
+
+## Verification note (patch of 2026-12-06)
+
+A review replayed the shipped script from the real `init()` founder (10 runs x 300 s). Before the patch: herbivores 0/10, Predation learned by pressure 0 times. After: herbivores 10/10, Predation learned by pressure 15 times. The earlier harnesses seeded finished class genomes, which bypassed both paths, so **every mixed-world number below predates the patch and should be re-measured from the founder path with a seeded RNG.** Other patched items: food and toxin are clamped to the field when it shrinks, carrion has its own cap, the Food tool is capped, dead cells are ignored by neighbours, Restart closes the inspector, a full hunter no longer gets the pursuit speed bonus, and Reasoning no longer needs Metabolism pressure. Lineages are now a tree and kinship is tree distance (see Lineages), which closes the old hole where a predator's daughter lineage was legal prey. Still open: learning halves a cell to about 15 energy.
+
+### Seeded A/B of the diet changes (16 runs, 300 s, seeds 1-16)
+
+Before (free drift, one founder, Predation weight 1.0): runs with any armed cell 3/16; secondary ever reached 0/16; end mix 177 herbivore / 7 omnivore. After (commitment rule, three founders, weight 1.5 with `PLANT_YIELD`): armed 7/16; secondary at the end 2/16; apex reached in 1/16; end mix 152 herbivore / 23 omnivore / 2 secondary. All 16 runs survived both ways. Herbivores still make up about 86% of living cells, so the colony is still grazer-dominated; treat these as a direction, not a tuned result, since only large effects resolve at 16 runs.
+
+### HERB_META raised to 3
+
+Same seeds and length, `HERB_META` 3 instead of 2: armed runs 9/16 (was 7), secondary at the end 1/16 (was 2), apex reached 0/16 (was 1), all 16 survived. End mix 99 herbivore / 72 omnivore, so herbivores fall from about 86% to about 58% of living cells and omnivores are now a real share. The secondary and apex counts moved the wrong way by one run each, which is within the noise at 16 runs.
+
+## Checks
+
+The numbers above are verified against the code with headless Node harnesses (sandboxed `document`/canvas, no browser), replaying the script extracted from the shipped HTML file. Current counts on the four-class build:
+
+| harness | assertions | what it covers |
+|---|---|---|
+| `cellz_conformance.js` | 96 | constants, prerequisites, level budget, toxicity rates, the four class profiles, the food web, the bite formula, class armour-piercing, carrion value by class, the class ratchet, daughter inheritance, and the strike-cooldown multipliers |
+| `cellz_probe_foodweb.js` | 27 | the 16-pair bite matrix (who may bite whom, kin never bitten), the real-eat test behind each menu gate (does the pellet actually disappear?), carrion left by every death in all four classes, and capability build grown alone |
+| `cellz_probe_mixed.js` | — | all four classes in one world, 150 s, argv sets runs / seconds / founders |
+| `cellz_sweep_niche.js` | — | the coexistence sweep: secondary armour-piercing × carrion bonus, 10 runs per setting, scored by niches alive at the end |
+| `cellz_sweep_income.js` | — | the same measure against the world's plant budget instead of a bite constant |
+| `cellz_diag_mixed.js` | — | death causes per class in a shared world |
+| `cellz_probe_ui.js` | 13 | Start-food seeding count, the live Seeding rate (120/min vs 5/min), the one-sample-per-simulated-second history, Restart clearing it, and the data panel / legend / chart render path |
+
+These supersede `cellz_probe_carrion.js` (5), `cellz_probe_speed.js`, `cellz_probe_ecology.js` and `cellz_sweep_predation.js`, which were written for the three-class model and are now stale.
+
+Verifying the panel visually takes one wrinkle: headless Chrome under `--virtual-time-budget` barely pumps `requestAnimationFrame` (2 frames in 20 s), so a screenshot of the live page shows an empty chart even though the code is correct. Inject a temporary copy of the page that calls `step()` in a loop and then `drawChart()`, shoot that, then delete the copy.
+
+The simulation uses unseeded `Math.random`, so single runs vary widely — compare builds over ≥12 runs, not one. Probe hosts are placed at energy 60: above the 40 hunger threshold and below the 85 division threshold, so the measured cell never divides mid-measurement and the drain cannot silently land on a daughter.
+
+Measurement windows also clear `food` before every step. The world spawns a plant on the Seeding schedule (default one per 1.5 s), and over a 3 s drain window one could land in reach and add 22 energy — which reads as a *negative* drain and looked like a flaky assertion for several sessions. It was not noise; it was a pellet the harness let in. Every drain number in this document now comes from windows that hold the plant supply at zero.
+
+## Known gaps and ideas
+
+- No minimum energy, cooldown, or energy cost for division. A starving cell that learns can split into two weak cells.
+- Parasites are one-way: the player cannot remove or recall them, and a host has no counter except Defense and not dying. Defense does work — one level cuts the drain in half — but there is no active defense or ejection.
+- **The four-class web does not coexist — grazing plus a thin apex niche is what actually persists.** 16 shared-world runs, 150 s, 3 founders per class, plants on the shipped spawn rule: niches alive at the end **1.75 of 4**; herbivore alive 11/16 (11.8 mean cells), apex 8/16 (1.2), omnivore 5/16 (1.7), secondary 4/16 (1.8). All four alive in the same world at the end: **0/16**. Empty worlds (everything dead): 2/16. The ratchet makes a *class* permanent but says nothing about a *niche* being survivable.
+- **Both niche levers are implemented, and neither bought coexistence.** `PIERCE.secondary=0.85` and `CARRION_GAIN.secondary=2` (carrion pays a secondary 32, an omnivore 16). Measured against the same harness with both off: niches 1.75 vs **1.94**, all four 0/16 vs **0/16**, collapses 2/16 vs 2/16. The one effect large enough to trust is the secondary's own carrying capacity: mean end cells **1.8 vs 0.6** (3×), peak 10 both. So the levers make the secondary viable *when it exists* — its bite now out-earns its upkeep and a corpse is worth a plant — but they do not make it persist.
+- **Neither the bite constants nor the plant budget decides coexistence on their own.** Same measure at four plant budgets: shipped 1.5 s/30 → **1.63** niches; 1.1 s/30 → 1.50; 0.8 s/40 → 1.69; 0.5 s/60 → **2.31** with 0 collapses and the apex alive 13/16 — but all four still 0/16 and secondary 2/16. Quadrupling world income raises everyone's floor and still cannot hold the middle classes.
+- **The likely reason is structural: the secondary is strictly dominated as a hunter.** An apex strikes on a 0.55× cooldown against the secondary's 0.8×, pierces more armour, moves at full Motility weight, and is allowed to eat the secondary. The secondary can only out-compete the apex on a food source the apex cannot touch — carrion — and carrion supply is proportional to mortality, so in a healthy world there is nothing to scavenge and in a crash there is too much competition for it. Making the niche persist needs a real asymmetry (refuge space, a carrion supply independent of deaths, or upkeep low enough that a scavenger can idle), not another constant.
+- **Every mixed-world number in this document is noisy by construction.** `init()` and each cell's innate `bias` draw from unseeded `Math.random`, so two harness runs with the same plant seed are not the same world. Differences under ~0.4 niches (about 7 runs' worth) are not resolvable at 16 runs per arm.
+- **What the secondary's arithmetic used to be.** Before the levers, a Defence-3 herbivore took `26·0.7³·(1+0.15·pred) ≈ 11.6` from a Predation-2 secondary, of which 90% returned ≈ 10.5 energy for an 8-energy strike at a 0.8-multiplier cooldown — about 1.4 energy/s against upkeep of roughly 2/s, with no armour-piercing and carrion only when something else died. At `PIERCE.secondary=0.85` the same bite cuts ≈ 15.0 and a corpse is worth 32, so the income side is solved; the survival side is not, for the dominance reason above.
+- **Why the omnivore fails.** It is a worse grazer than the herbivore (Metabolism weight 0.50 against 1.00) in a world where plants are the scarce resource, and it now also eats other-lineage omnivores, which adds pressure without adding income. It peaks around 8 cells and then loses the plant race.
+- **The earlier three-class coexistence claim is withdrawn.** It came from runs whose food budget and seeding were not matched to the shipped spawn rule; the harness now replays `one plant per 1.5 s, cap 30` exactly. An over-stocked world (32 founders) starves every class to extinction and measures nothing.
+- **World income is small, and now player-set.** At the default Seeding (40/min = one plant per 1.5 s, ≈15 energy/s) the whole ecology is capped by it: the carried population in a mixed world is a few dozen cells, and a 70-cell `POP` is only reachable in a herbivore monoculture. The slider can raise it to 120/min (≈60 energy/s), which changes the carrying capacity — any coexistence measurement must state the rate it ran at, and harnesses should pin `seedRate`.
+- **A cell at the level budget stops learning for life:** there is no forgetting, decay, or respecialisation.
+- **Hunting depends on prey being unable to flee:** threat-flight scales with `Motility`, and herbivores get 0.30 of that weight against the apex's 1.00, so a chase favours the hunter by design. The armour counter is what actually limits hunters, not escape.
+- The lineage chart shows population per lineage, not capability mix, births or deaths; there is no history graph of capabilities over time.
+- The lineage tree is a current-state overlay of nodes and links (the Tree button): it does not record which lineages traded or preyed on which over time.
+- No pause button, and no fast-forward beyond 3x.
+- No goals, scoring, or win condition. It is a sandbox.
+- No save or load.
+- Numbers (thresholds, drain, damage, budget, parasite rates) are untuned. They are hard-coded constants and could become a config object.
+- Not tested across browsers. Check the first minute of play after any change.

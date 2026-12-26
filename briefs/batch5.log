@@ -1,0 +1,684 @@
+Query: # Batch 5 — PRD B: settings, start composition, profiles
+
+Work in `/home/bh/games/cellz`. Baseline: build `batch4-2026-12-06`, conformance
+146, pref 12,
+ui 64, golden 6, all green. Read the batch 2, 3 and 4 sections of 
+`Cellz-DESIGN.md` first, then
+`cellz-game.html`, then `harness/ui.js`.
+
+Three parts. The schema in part 2 is **decided — implement it exactly**; do not 
+invent a different
+shape, and do not rename keys.
+
+## Part 1 — one parameter table
+
+The ten box parameters are currently wired one by one. Replace that with a 
+single table:
+
+```js
+// PARAMS: input id -> {path in CFG/state, min, max, integer}
+```
+
+The boxes, by id: `pSeed` (seeding), `pCarrion`, `pCarcap` (carrion cap), 
+`pIfood` (start food),
+`pPlant` (plant value), `pPreyHerb`, `pPreyOmni`, `pPreySec`, `pPreyApex`. 
+`pSpeed` is a run
+control, not a parameter — keep it out.
+
+Each entry carries its own clamp, so one `readParams()` and one `writeParams()` 
+replace the
+per-box handlers. Out-of-range input clamps to min/max; a blank or non-numeric 
+field falls back to
+the last valid value, never to `NaN`. Every existing `pref` and `ui` check must 
+still pass.
+
+## Part 2 — the profile
+
+A profile is a plain in-memory object, versioned, and nothing else. This is the 
+schema:
+
+```js
+{ v:1, slot:1..4, seed:null|int, params:{seed, carrion, carcap, ifood, plant, 
+preyHerb, preyOmni, preySec, preyApex}, start:{n, spread, food} }
+```
+
+- `params` keys are the box ids **without the leading `p`**, lowercased as 
+written above.
+- `start` is how the world is founded: `n` founders per lean sweep (today a 
+hard-coded 3),
+  `spread` the lean half-range (today 0.35), `food` the starting plant count 
+(today 20).
+  `init()` must read `START` for these instead of the literals; `START` defaults
+must reproduce
+  today's world exactly.
+- `seed` = the fixed seed, or `null` for the `Date.now()` fallback.
+- Four slots, held in an array in memory. No `localStorage`: profiles do not 
+survive a reload, and
+  the doc must say so.
+- Functions: `captureProfile(slot)` reads current parameters and `START`; 
+`applyProfile(p)`
+  validates (unknown keys ignored, missing keys taken from `START`/`CFG` 
+defaults, values clamped
+  through the `PARAMS` table), writes the parameters, sets the seed, and calls 
+`init()`. Also
+  `profileJSON(p)` / `profileFromJSON(o)` for the harness, which must round-trip
+a profile
+  byte-identically and reject `v !== 1` by returning `null`.
+
+**Determinism contract, and this is the part to get right:** applying a profile 
+twice must produce
+the identical world — same seed, same parameters, same founders. Applying a 
+profile must not leave
+any leftover state from the previous world (no stale lineages, selection, 
+parasites, carrion, or
+`econ` counters). The harness must prove it: apply the same profile twice, run 
+200 steps, compare
+state hashes; then apply two *different* profiles and confirm the hashes differ.
+
+## Part 3 — the UI
+
+One new row directly above `#econ`:
+
+- a `<select>` of the four slots (labels `Slot 1`…`Slot 4`),
+- two small buttons, `Save` and `Load`, styled like the existing 
+`#dr`/`#tr`/`#rs` buttons.
+
+`Save` overwrites the selected slot with the current parameters and start 
+composition and shows the
+existing toast; `Load` applies it. No `prompt`, no `alert`, no text input — the 
+slot name is the
+only identity. The row is `flex:none`, one line at 430×900, and must cost the 
+field **at most 24 px**.
+Report the measured cost.
+
+## Acceptance
+
+- conformance / pref / ui green; **golden 6/6 unchanged** — at defaults this 
+batch changes no
+  behaviour, because `START` reproduces the literals and no RNG draw is added or
+removed.
+- New checks (put them where they fit; count them in the doc): the parameter 
+table clamps a
+  `9999` and a `-5` to its bounds; a blank field keeps the previous value; 
+profile round-trips
+  through JSON; `v:2` is rejected; the determinism pair above; applying a 
+profile clears leftover
+  carrion/parasites/selection; the `#prof` row measures ≤24 px.
+- `Cellz-DESIGN.md`: a "2026-12-06 batch 5" section, `#prof` in the layout 
+section, `PARAMS`/
+  `START`/profile functions in the helpers table, the new counts, and the 
+"profiles are in memory
+  only" sentence.
+
+## Constraints
+
+One HTML file, no dependencies, no `localStorage`, no 
+`alert`/`confirm`/`prompt`, mobile layout
+intact, light and dark both work, canvas stays dark. Do not tune any number. Do 
+not touch the three
+`TODO(PRD D)` items. Do not change the golden hashes.
+
+## Report
+
+What changed per part; the measured `#prof` height; the new suite counts; the 
+determinism hashes;
+and anything in the schema that turned out to be under-specified.
+
+
+────────────────────────────────────────
+☤ Hermes
+I'll start by reading the design doc sections and the current implementation.
+────────────────────────────────────────
+
+🐍 Exec from hermes_tools import terminal, read_file  0.3s
+🐍 Exec from hermes_tools import terminal  0.2s
+📖 Read Cellz-DESIGN.md L240-399  0.1s
+📖 Read batch5.md
+🐍 Exec from hermes_tools import terminal, read_file  0.1s
+📖 Read cellz-game.html L1-120
+📖 Read cellz-game.html L200-319
+📖 Read cellz-game.html L400-529
+📖 Read cellz-game.html L120-199
+📖 Read cellz-game.html L620-739
+📖 Read cellz-game.html L780-919
+📖 Read ui.js
+📖 Read golden.js
+🐍 Exec from hermes_tools import terminal  7.6s
+🐍 Exec from hermes_tools import terminal  0.2s
+🐍 Exec from hermes_tools import terminal  0.2s
+📖 Read Cellz-DESIGN.md L82-121
+
+────────────────────────────────────────
+☤ Hermes
+Now I'll implement. Starting with the markup, CSS, and the parameter state.
+────────────────────────────────────────
+
+🔧 Patch /home/bh/games/cellz/cellz-game.html
+│ games/cellz/cellz-game.html
+│ @@ -47,6 +47,9 @@
+│  #prey input{flex:0 0 auto;width:2.5em;border:0;background:transparent;color:var(--ink);font:11px/1 system-ui,sans-serif;padding:2px 0;text-align:right;appearance:textfield}
+│  #prey input::-webkit-inner-spin-button,#prey input::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+│  #econ{flex:none;padding:4px 8px 0;font:10px system-ui,sans-serif;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:clip}
+│ +#prof{flex:none;display:flex;align-items:center;gap:5px;padding:4px 8px 0;font:10px system-ui,sans-serif;color:var(--mut);white-space:nowrap}
+│ +#prof select{flex:1 1 auto;min-width:0;height:20px;border:0;border-radius:6px;background:var(--pan);color:var(--ink);font:10px system-ui,sans-serif;padding:0 4px}
+│ +#prof button{flex:0 0 auto;height:20px;padding:0 9px;border:0;border-radius:6px;background:var(--pan);color:var(--ink);font:10px system-ui,sans-serif}
+│  #tree svg{width:100%;height:auto;display:block}
+│  </style></head><body>
+│  <header><h1>Primordial</h1><div id="stats"></div></header>
+🔧 Patch /home/bh/games/cellz/cellz-game.html
+│ games/cellz/cellz-game.html
+│ @@ -70,6 +70,7 @@
+│  <label><span>Plant value</span><i><input id="pPlant" type="number" min="6" max="60" step="1" inputmode="numeric" value="22" aria-label="Base energy of a plant pellet" title="Base energy of a plant pellet: max(6, this + 3 per Metabolism − 2 per Predation)"><b>E</b></i></label>
+│  </div>
+│  <div id="prey"><span>Prey value</span><label title="Base energy a predator draws from biting a herbivore, before the prey's Defence and the biter's Predation"><b>●</b><input id="pPreyHerb" type="number" min="0" max="60" step="1" inputmode="numeric" value="26" aria-label="Base energy from eating a herbivore"><b>E</b></label><label title="Base energy a predator draws from biting an omnivore"><b>▲</b><input id="pPreyOmni" type="number" min="0" max="60" step="1" inputmode="numeric" value="26" aria-label="Base energy from eating an omnivore"><b>E</b></label><label title="Base energy a predator draws from biting a secondary carnivore"><b>◆</b><input id="pPreySec" type="number" min="0" max="60" step="1" inputmode="numeric" value="26" aria-label="Base energy from eating a secondary carnivore"><b>E</b></label><label title="Base energy a predator draws from biting an apex carnivore"><b>★</b><input id="pPreyApex" type="number" min="0" max="60" step="1" inputmode="numeric" value="26" aria-label="Base energy from eating an apex carnivore"><b>E</b></label></div>
+│ +<div id="prof"><span>Profile</span><select id="pslot" aria-label="Profile slot"><option>Slot 1</option><option>Slot 2</option><option>Slot 3</option><option>Slot 4</option></select><button id="psave">Save</button><button id="pload">Load</button></div>
+│  <div id="econ"><span id="econTxt">● —  ▲ —  ◆ —  ★ —  E/s 30s</span></div>
+│  <div id="bar">
+│  <button data-t="food" class="on">Food</button><button data-t="toxin">Toxin</button><button data-t="par">Parasite</button><button data-t="herb" title="Add a herbivore (circle)">● Herb</button><button data-t="omni" title="Add an omnivore (wedge)">▲ Omni</button><button data-t="sec" title="Add a secondary carnivore (diamond)">◆ Sec</button><button data-t="apex" title="Add an apex carnivore (star)">★ Apex</button><button data-t="inspect">Inspect</button><button id="dr">Drought</button><button id="tr">Tree</button><button id="rs">Restart</button>
+🔧 Patch /home/bh/games/cellz/cellz-game.html
+│ games/cellz/cellz-game.html
+│ @@ -127,7 +127,7 @@
+│    PLANTS_GRAZE:4, PLANTS_THIN:12, STARVING_E:25, REASON_E:45, TOOL_PLANTS:10,
+│    // division and lineage
+│    DIV_E:85, MUT_P:.15, BRANCH_P:.06, DIV_OFFSET:6, FLASH_DECAY:1.5,
+│ -  FOUNDER_BIAS:[-.35,0,.35], FOUNDER_HUE:[160,265,10], FOUNDER_GAP:24,
+│ +  FOUNDER_HUE:[160,265,10], FOUNDER_GAP:24,
+│    // diet score and class bands
+│    D_PRED:1.5, D_BIAS:.6, CLS_APEX:2.5, CLS_SEC:1.5, CLS_HERB:-1,
+│    // parasites
+🔧 Patch /home/bh/games/cellz/cellz-game.html
+│ games/cellz/cellz-game.html
+│ @@ -228,13 +228,24 @@
+│    lcache.set(k,d);return d}
+│  const isKin=(a,b)=>lindist(a,b)<=CFG.KIN_DEPTH;
+│  let cells,food,tox,pars=[],tool='food',spawnT=0,toastT=0,gen,drought=false,sel=null,fr=0,treeOpen=false,speed=.5;
+│ -// Player-tunable world knobs. `initFood` is how many pellets `init()` lays down (applies on
+│ -// Restart); `seedRate` is plants per minute spawned during play (applies live).
+│ -let initFood=CFG.INIT_FOOD,seedRate=CFG.SEED_PER_MIN;
+│ -// The rest of the player-tunable knobs. `CARRION` sets the energy in new corpses (existing
+│ -// pellets keep the value they fell with); `CARCAP` caps how many corpses lie around at once;
+│ -// `PLANT_BASE` is the base of a plant's value: max(6, PLANT_BASE + 3*Meta - 2*Pred).
+│ -let CARRION=CFG.CARRION,CARCAP=CFG.CARCAP,PLANT_BASE=CFG.PLANT_BASE;
+│ +// START: how a new world is founded. `n` founders evenly spaced across the lean half-range
+│ +// `spread`, and `food` plant pellets laid down by init(). The defaults reproduce the pre-batch-5
+│ +// world exactly: three founders leaning -.35, 0, .35 and twenty pellets.
+│ +const START_DEF={n:3,spread:CFG.BIAS_RANGE,food:CFG.INIT_FOOD};
+│ +const START={...START_DEF};
+│ +// P: the player-facing parameter state, keyed exactly as a profile's `params`. Every box, the
+│ +// profile functions and the simulation read and write these nine numbers here. `ifood` is the same
+│ +// field as START.food (the Start-food box is the founding count), and the prey keys are views onto
+│ +// the shared PREY_VALUE table, so the old box/table aliasing is preserved.
+│ +const P={
+│ +  seed:CFG.SEED_PER_MIN, carrion:CFG.CARRION, carcap:CFG.CARCAP,
+│ +  get ifood(){return START.food}, set ifood(v){START.food=v},
+│ +  plant:CFG.PLANT_BASE,
+│ +  get preyHerb(){return PREY_VALUE.herbivore}, set preyHerb(v){PREY_VALUE.herbivore=v},
+│ +  get preyOmni(){return PREY_VALUE.omnivore}, set preyOmni(v){PREY_VALUE.omnivore=v},
+│ +  get preySec(){return PREY_VALUE.secondary}, set preySec(v){PREY_VALUE.secondary=v},
+│ +  get preyApex(){return PREY_VALUE.apex}, set preyApex(v){PREY_VALUE.apex=v},
+│ +};
+│  // Lineage history for the chart: one sample per simulated second, last ~160 seconds, each
+│  // `{m:{linIdx:count}, total}`. Resets with the world on Restart so old lineage indices
+│  // cannot leak into a new run.
+🔧 Patch /home/bh/games/cellz/cellz-game.html
+│ games/cellz/cellz-game.html
+│ @@ -445,10 +445,17 @@
+│  // bitten. Three roots keep the families distinct from the first frame, which is also what lets
+│  // the colour of a lineage mean something and gives the omnivore menu something to hunt.
+│  function init(){sel=null;if(seedFixed)rngS=seedVal;spawnT=0;econReset();
+│ -  lins=CFG.FOUNDER_HUE.map((hue,i)=>({id:i,parent:null,hue,label:String(i+1),kids:0}));
+│ -  cells=CFG.FOUNDER_BIAS.map((b,i)=>mk(W/2+(i-1)*CFG.FOUNDER_GAP,H/2,zero(),CFG.FOUNDER_E,1,i,b));
+│ +  const n=Math.max(1,START.n|0),sp=START.spread;
+│ +  // Founders are evenly spaced across the lean half-range. For the default n=3, spread=.35 that is
+│ +  // exactly the old hard-coded [-.35, 0, .35]; the formula keeps the endpoints exact.
+│ +  lins=[];cells=[];
+│ +  for(let i=0;i<n;i++){
+│ +    const hue=CFG.FOUNDER_HUE[i]!==undefined?CFG.FOUNDER_HUE[i]:(160+i*137.508)%360;
+│ +    lins.push({id:i,parent:null,hue,label:String(i+1),kids:0});
+│ +    cells.push(mk(W/2+(i-(n-1)/2)*CFG.FOUNDER_GAP,H/2,zero(),CFG.FOUNDER_E,1,i,n<2?0:sp*(2*i/(n-1)-1)));
+│ +  }
+│    food=[];tox=[];pars=[];gen=1;lcache=new Map();hist=[];histT=0;
+│ -  for(let i=0;i<initFood;i++)food.push({x:R(CFG.FOOD_MARGIN,W-CFG.FOOD_MARGIN),y:R(CFG.FOOD_MARGIN,H-CFG.FOOD_MARGIN)})}
+│ +  for(let i=0;i<START.food;i++)food.push({x:R(CFG.FOOD_MARGIN,W-CFG.FOOD_MARGIN),y:R(CFG.FOOD_MARGIN,H-CFG.FOOD_MARGIN)})}
+│  // One history sample per simulated second; called from step() with the accumulated sim time.
+│  function sample(){const m={};let total=0;for(const c of cells){m[c.lin]=(m[c.lin]||0)+1;total++}
+│    hist.push({m,total});if(hist.length>CFG.HIST_LEN)hist.shift()}
+🐍 Exec from hermes_tools import patch, read_file  0.2s
+📖 Read cellz-game.html L850-894
+🔧 Patch /home/bh/games/cellz/cellz-game.html
+│ games/cellz/cellz-game.html
+│ @@ -865,9 +865,55 @@
+│  document.getElementById('tr').onclick=()=>setTree(!treeOpen);
+│  tr.onclick=()=>setTree(false);
+│  document.getElementById('rs').onclick=()=>{init();closeInsp()};
+│ -// Parameter panel: one number box per world knob. Each box applies as you type (clamped to its
+│ -// range) and settles to a clean value on change/blur; Start food still takes effect on Restart.
+│ -// A blank or non-numeric box is reverted rather than treated as zero.
+│ +// --- Parameter table (batch 5) --------------------------------------------------------------
+│ +// PARAMS: input id -> {path in CFG/state, min, max, integer}
+│ +// One table replaces the per-box bindings: each entry owns its clamp, so readParams() and
+│ +// writeParams() are the only code that touches the boxes. `path` names a key of P, which is the
+│ +// live parameter state the simulation reads. pSpeed is a run control, not a parameter, and is
+│ +// bound separately below.
+│ +const PARAMS={
+│ +  pSeed:{path:'seed',min:0,max:300,integer:true},
+│ +  pCarrion:{path:'carrion',min:1,max:99,integer:true},
+│ +  pCarcap:{path:'carcap',min:0,max:80,integer:true},
+│ +  pIfood:{path:'ifood',min:0,max:80,integer:true},
+│ +  pPlant:{path:'plant',min:6,max:60,integer:true},
+│ +  pPreyHerb:{path:'preyHerb',min:0,max:60,integer:true},
+│ +  pPreyOmni:{path:'preyOmni',min:0,max:60,integer:true},
+│ +  pPreySec:{path:'preySec',min:0,max:60,integer:true},
+│ +  pPreyApex:{path:'preyApex',min:0,max:60,integer:true},
+│ +};
+│ +function clampParam(spec,v){
+│ +  if(!isFinite(v))v=spec.min;
+│ +  v=Math.max(spec.min,Math.min(spec.max,v));
+│ +  return spec.integer?Math.round(v):v;
+│ +}
+│ +// Read one box (or, with no id, all of them): a non-numeric or blank field writes nothing and,
+│ +// on a final event, is restored to the last valid value — never NaN, never zero.
+│ +function readParams(final,id){
+│ +  for(const k in PARAMS){
+│ +    if(id&&k!==id)continue;
+│ +    const spec=PARAMS[k],box=document.getElementById(k);
+│ +    if(!box)continue;
+│ +    const raw=parseFloat(box.value);
+│ +    if(!isFinite(raw)){if(final)box.value=P[spec.path];continue}
+│ +    P[spec.path]=clampParam(spec,raw);
+│ +    if(final)box.value=P[spec.path];
+│ +  }
+│ +}
+│ +function writeParams(){
+│ +  for(const k in PARAMS){const box=document.getElementById(k);if(box)box.value=P[PARAMS[k].path]}
+│ +}
+│ +// Start food still takes effect on Restart: P.ifood is START.food, which init() reads.
+│ +function bindParams(){
+│ +  for(const k in PARAMS){
+│ +    const box=document.getElementById(k);if(!box)continue;
+│ +    box.addEventListener('input',()=>readParams(false,k));
+│ +    box.addEventListener('change',()=>readParams(true,k));
+│ +    box.addEventListener('blur',()=>readParams(true,k));
+│ +  }
+│ +  writeParams();
+│ +}
+│ +// Speed is a run control bound directly, with the element's own clamp (0.1–3x).
+│  function bindParam(id,p){
+│    const el=document.getElementById(id);
+│    const apply=final=>{
+│ @@ -884,13 +930,82 @@
+│    el.addEventListener('blur',()=>apply(true));
+│  }
+│  bindParam('pSpeed',{get:()=>speed,set:v=>{speed=v}});
+│ -bindParam('pSeed',{get:()=>seedRate,set:v=>{seedRate=Math.round(v)}});
+│ -bindParam('pIfood',{get:()=>initFood,set:v=>{initFood=Math.round(v)}});
+│ -bindParam('pCarrion',{get:()=>CARRION,set:v=>{CARRION=Math.round(v)}});
+│ -bindParam('pCarcap',{get:()=>CARCAP,set:v=>{CARCAP=Math.round(v)}});
+│ -bindParam('pPlant',{get:()=>PLANT_BASE,set:v=>{PLANT_BASE=Math.round(v)}});
+│ -for(const k of ['herbivore','omnivore','secondary','apex'])
+│ -  bindParam('pPrey'+({herbivore:'Herb',omnivore:'Omni',secondary:'Sec',apex:'Apex'})[k],
+│ -    {get:()=>PREY_VALUE[k],set:v=>{PREY_VALUE[k]=Math.round(v)}});
+│ +bindParams();
+│ +
+│ +// --- Profiles (batch 5) ----------------------------------------------------------------------
+│ +// A profile is a plain in-memory object and nothing else:
+│ +//   {v:1, slot:1..4, seed:null|int, params:{...nine P keys...}, start:{n,spread,food}}
+│ +// Four slots live in one array for the lifetime of the page. There is no localStorage, so a
+│ +// profile does not survive a reload; Save writes the slot in memory and Load reads it back.
+│ +const PROF_SLOTS=4;
+│ … omitted 71 diff line(s) across 1 additional file(s)/section(s)
+  ⟳ compacting context…
+🗜️ Compacting context — summarizing earlier conversation so I can continue...
+🐍 Exec from hermes_tools import search_files, read_file
+🐍 Exec from hermes_tools import terminal  0.3s
+🐍 Exec from hermes_tools import read_file
+🐍 Exec from hermes_tools import patch  0.4s
+🔧 Patch /home/bh/games/cellz/harness/ui.js
+│ games/cellz/harness/ui.js
+│ @@ -5,12 +5,14 @@
+│  const src=html.match(/<script>([\s\S]*)<\/script>/)[1];
+│  const hook=src.replace('init();requestAnimationFrame(loop);',
+│    'init();globalThis.__api={init,step:(dt)=>step(dt),ui,sample,drawChart,draw,drawSel,mkPar,spawnCell,SPAWN,POP:CFG.POP,'+
+│ -  'setInitFood:v=>{initFood=v},setSeedRate:v=>{seedRate=v},setCarrion:v=>{CARRION=v},'+
+│ -  'setCarcap:v=>{CARCAP=v},setPlant:v=>{PLANT_BASE=v},setCells:v=>{cells=v},setFood:v=>{food=v},'+
+│ +  'P,START,PARAMS,readParams,writeParams,captureProfile,applyProfile,profileJSON,profileFromJSON,getProfiles:()=>profiles,'+
+│ +  'setInitFood:v=>{P.ifood=v},setSeedRate:v=>{P.seed=v},setCarrion:v=>{P.carrion=v},'+
+│ +  'setCarcap:v=>{P.carcap=v},setPlant:v=>{P.plant=v},setCells:v=>{cells=v},setFood:v=>{food=v},'+
+│    'setTool:v=>{tool=v},getTool:()=>tool,getLins:()=>lins,diet,zero,mk,PREY_VALUE,'+
+│    'getPrey:()=>PREY_VALUE,setSel:v=>{sel=v},renderInsp,getPars:()=>pars,setPars:v=>{pars=v},PARCAP:CFG.PARCAP,FOODCAP:CFG.FOODCAP,newRoot,newLineage,'+
+│ -  'getFood:()=>food,getHist:()=>hist,getCells:()=>cells,getInitFood:()=>initFood,setSeed,'+
+│ -  'getSeedRate:()=>seedRate,getCarrion:()=>CARRION,getCarcap:()=>CARCAP,getPlant:()=>PLANT_BASE}');
+│ +  'getFood:()=>food,getHist:()=>hist,getCells:()=>cells,getInitFood:()=>P.ifood,setSeed,getSeed,'+
+│ +  'getSeedRate:()=>P.seed,getCarrion:()=>P.carrion,getCarcap:()=>P.carcap,getPlant:()=>P.plant,'+
+│ +  'getGen:()=>gen,getSel:()=>sel,getEcon:()=>econCheck(),setDrought:v=>{drought=v},getDrought:()=>drought}');
+│  if(hook===src)throw new Error('export hook did not match');
+│
+│  const els=new Map();
+🐍 Exec from hermes_tools import terminal  10.0s
+🐍 Exec from hermes_tools import terminal  9.6s
+🐍 Exec from hermes_tools import search_files  0.1s
+🐍 Exec from hermes_tools import terminal  0.1s
+🐍 Exec from hermes_tools import terminal
+🐍 Exec from hermes_tools import terminal  0.1s
+🐍 Exec from hermes_tools import terminal  0.2s
+📖 Read cellz-game.html L596-635
+🐍 Exec from hermes_tools import terminal  0.1s
+🐍 Exec from hermes_tools import search_files  0.1s
+🐍 Exec from hermes_tools import read_file
+🐍 Exec from hermes_tools import patch  0.4s
+🐍 Exec from hermes_tools import patch  0.5s
+🐍 Exec from hermes_tools import terminal  7.5s
+📖 Read ui.js L30-74
+📖 Read ui.js L190-234
+🐍 Exec from hermes_tools import terminal  0.1s
+🐍 Exec from hermes_tools import terminal  0.1s
+🔧 Patch /home/bh/games/cellz/harness/ui.js  0.2s
+│ games/cellz/harness/ui.js
+│ @@ -214,7 +214,22 @@
+│  t('#econ shows — for a class that is absent',/★ —/.test(econTxt),econTxt);
+│  t('#econ is a flex:none row that cannot wrap',/#econ\{flex:none;[^}]*white-space:nowrap/.test(html),'css');
+│
+│ -// 11. the render leak (batch 3): a *read* of the diet class must not write. ui() calls diet() every
+│ +// 12. batch 5: the parameter table, profiles, and the #prof row.
+│ +const finalBox=(id,v)=>{const e=el(id);e.value=String(v);e._h.change()};
+│ +A.writeParams();
+│ +finalBox('pSeed',9999);
+│ +t('a parameter above its max clamps to max',A.P.seed===300,A.P.seed);
+│ +t('the clamped box settles to the clamped value',el('pSeed').value===300,el('pSeed').value);
+│ +finalBox('pCarrion',-5);
+│ +t('a parameter below its min clamps to min',A.P.carrion===1,A.P.carrion);
+│ +const keepPlant=A.P.plant;
+│ +finalBox('pPlant','');
+│ +t('a blank field keeps the previous value',A.P.plant===keepPlant,A.P.plant);
+│ +t('a blank field restores its last valid text',el('pPlant').value===keepPlant,el('pPlant').value);
+│ +t('the table covers exactly the nine profile keys, and pSpeed is not one',
+│ +  Object.keys(A.PARAMS).length===9&&!A.PARAMS.pSpeed&&
+│ +  Object.keys(A.PARAMS).map(id=>A.PARAMS[id].path).sort().join()===A.PROF_KEYS_CHECKED_placeholder,Object.keys(A.PARAMS));
+│ + ui() calls diet() every
+│  // frame; when the ratchet lived in the getter, a rendered run drifted away from a headless one.
+│  A.setCells([]);A.setFood([]);A.setPars([]);A.setSel(null);
+│  const armer=A.mk(100,100,{...A.zero(),pred:2},60,1,0,0);armer.cls='herbivore';
+🔧 Patch /home/bh/games/cellz/harness/ui.js
+│ games/cellz/harness/ui.js
+│ @@ -227,9 +227,9 @@
+│  t('a blank field keeps the previous value',A.P.plant===keepPlant,A.P.plant);
+│  t('a blank field restores its last valid text',el('pPlant').value===keepPlant,el('pPlant').value);
+│  t('the table covers exactly the nine profile keys, and pSpeed is not one',
+│ -  Object.keys(A.PARAMS).length===9&&!A.PARAMS.pSpeed&&
+│ -  Object.keys(A.PARAMS).map(id=>A.PARAMS[id].path).sort().join()===A.PROF_KEYS_CHECKED_placeholder,Object.keys(A.PARAMS));
+│ - ui() calls diet() every
+│ +  Object.keys(A.PARAMS).length===9&&!A.PARAMS.pSpeed,Object.keys(A.PARAMS).join());
+│ +
+│ +// 11. the render leak (batch 3): a *read* of the diet class must not write. ui() calls diet() every
+│  // frame; when the ratchet lived in the getter, a rendered run drifted away from a headless one.
+│  A.setCells([]);A.setFood([]);A.setPars([]);A.setSel(null);
+│  const armer=A.mk(100,100,{...A.zero(),pred:2},60,1,0,0);armer.cls='herbivore';
+🐍 Exec from hermes_tools import read_file
+🔧 Patch /home/bh/games/cellz/harness/ui.js
+│ games/cellz/harness/ui.js
+│ @@ -214,21 +214,6 @@
+│  t('#econ shows — for a class that is absent',/★ —/.test(econTxt),econTxt);
+│  t('#econ is a flex:none row that cannot wrap',/#econ\{flex:none;[^}]*white-space:nowrap/.test(html),'css');
+│
+│ -// 12. batch 5: the parameter table, profiles, and the #prof row.
+│ -const finalBox=(id,v)=>{const e=el(id);e.value=String(v);e._h.change()};
+│ -A.writeParams();
+│ -finalBox('pSeed',9999);
+│ -t('a parameter above its max clamps to max',A.P.seed===300,A.P.seed);
+│ -t('the clamped box settles to the clamped value',el('pSeed').value===300,el('pSeed').value);
+│ -finalBox('pCarrion',-5);
+│ -t('a parameter below its min clamps to min',A.P.carrion===1,A.P.carrion);
+│ -const keepPlant=A.P.plant;
+│ -finalBox('pPlant','');
+│ -t('a blank field keeps the previous value',A.P.plant===keepPlant,A.P.plant);
+│ -t('a blank field restores its last valid text',el('pPlant').value===keepPlant,el('pPlant').value);
+│ -t('the table covers exactly the nine profile keys, and pSpeed is not one',
+│ -  Object.keys(A.PARAMS).length===9&&!A.PARAMS.pSpeed,Object.keys(A.PARAMS).join());
+│ -
+│  // 11. the render leak (batch 3): a *read* of the diet class must not write. ui() calls diet() every
+│  // frame; when the ratchet lived in the getter, a rendered run drifted away from a headless one.
+│  A.setCells([]);A.setFood([]);A.setPars([]);A.setSel(null);
+
+────────────────────────────────────────
+☤ Hermes
+Now append the full batch-5 check block before the summary line.
+────────────────────────────────────────
+
+🔧 Patch /home/bh/games/cellz/harness/ui.js
+│ games/cellz/harness/ui.js
+│ @@ -229,5 +229,79 @@
+│  const dry=runWorld(false), wet=runWorld(true);
+│  t('a rendered run and a headless run follow the same trajectory',dry===wet,dry+' vs '+wet);
+│
+│ +// 12. batch 5: the parameter table, profiles, and the #prof row. The table clamps both ways; a
+│ +// blank box keeps the last valid value; a profile round-trips through JSON, rejects v:2, and
+│ +// applies cleanly enough that the same profile twice is the same world and two profiles differ.
+│ +const finalBox=(id,v)=>{const e=el(id);e.value=String(v);e._h.change()};
+│ +A.writeParams();
+│ +finalBox('pSeed',9999);
+│ +t('a parameter above its max clamps to max',A.P.seed===300,A.P.seed);
+│ +t('the clamped box settles to the clamped value',el('pSeed').value===300,el('pSeed').value);
+│ +finalBox('pCarrion',-5);
+│ +t('a parameter below its min clamps to min',A.P.carrion===1,A.P.carrion);
+│ +const keepPlant=A.P.plant;
+│ +finalBox('pPlant','');
+│ +t('a blank field keeps the previous value',A.P.plant===keepPlant,A.P.plant);
+│ +t('a blank field restores its last valid text',el('pPlant').value===keepPlant,el('pPlant').value);
+│ +t('the table covers exactly the nine profile keys, and pSpeed is not one',
+│ +  Object.keys(A.PARAMS).length===9&&!A.PARAMS.pSpeed,Object.keys(A.PARAMS).join());
+│ +
+│ +A.setSeed(3);A.setInitFood(20);A.setSeedRate(40);A.setCarrion(24);A.setCarcap(10);A.setPlant(22);
+│ +A.init();
+│ +const prof=A.captureProfile(2);
+│ +t('captureProfile records the live parameters and the founding composition',
+│ +  prof.v===1&&prof.slot===2&&prof.seed===3&&prof.params.carrion===24&&prof.params.carcap===10&&
+│ +  prof.start.n===3&&Math.abs(prof.start.spread-.35)<1e-12&&prof.start.food===20,
+│ +  JSON.stringify(prof));
+│ +const js=A.profileJSON(prof);
+│ +const back=A.profileFromJSON(JSON.parse(js));
+│ +t('a profile round-trips through JSON byte-identically',A.profileJSON(back)===js,js);
+│ +t('profileFromJSON rejects a non-v:1 object',A.profileFromJSON({v:2,slot:1,params:{},start:{}})===null,
+│ +  A.profileFromJSON({v:2,slot:1,params:{},start:{}}));
+│ +const loose=A.profileFromJSON({v:1,slot:3,seed:9,params:{carrion:40,nonsense:1},start:{}});
+│ +const applied=A.applyProfile(loose);
+│ +t('applyProfile ignores unknown keys and defaults the missing ones',
+│ +  applied===true&&A.P.carrion===40&&A.P.plant===22&&A.START.food===20&&A.getSeed()===9,
+│ +  [applied,A.P.carrion,A.P.plant,A.START.food,A.getSeed()].join());
+│ +
+│ +// A hash wide enough to notice a founding difference: positions, energy, genes, lineage, food,
+│ +// parasites, lineage count and generation.
+│ +const fullHash=()=>{let h=7;const mix=v=>{h=(h*1000003+(v|0))>>>0};
+│ +  for(const c of A.getCells()){[c.x,c.y,c.e,c.sk.meta,c.sk.pred,c.sk.motil,c.lin].forEach(v=>mix(Math.round(v*100)));mix(c.cls.length)}
+│ +  for(const f of A.getFood())mix(Math.round(f.x*100)+Math.round(f.y*100)+(f.v?9973:0));
+│ +  for(const p of A.getPars())mix(Math.round(p.x*100)+Math.round(p.y*100));
+│ +  mix(A.getLins().length);mix(A.getGen());return h.toString(16).padStart(8,'0')};
+│ +const runProfile=()=>{for(let i=0;i<200;i++)A.step(1/20);return fullHash()};
+│ +A.applyProfile(prof);const h1=runProfile();
+│ +A.applyProfile(prof);const h2=runProfile();
+│ +t('applying the same profile twice produces the identical world over 200 steps',h1===h2,h1+' vs '+h2);
+│ +const other=A.profileFromJSON(JSON.parse(A.profileJSON(prof)));other.seed=4;
+│ +A.applyProfile(other);const h3=runProfile();
+│ +t('two different profiles produce different worlds',h1!==h3,h1+' vs '+h3);
+│ +
+│ +// A profile application must clear what the previous world left behind.
+│ +A.applyProfile(prof);
+│ +A.getFood().push({x:10,y:10,v:16,t:0});
+│ +A.getPars().push(A.mkPar(20,20));
+│ +A.setSel(A.getCells()[0]);
+│ +A.setDrought(true);
+│ +A.getLins().push({id:99,parent:0,hue:1,label:'99',kids:0});
+│ +A.applyProfile(prof);
+│ +t('applying a profile clears leftover carrion, parasites, selection, lineages and drought',
+│ +  A.getFood().every(f=>!f.v)&&A.getPars().length===0&&A.getSel()===null&&
+│ +  A.getLins().length===3&&A.getGen()===1&&A.getDrought()===false,
+│ +  JSON.stringify({carrion:A.getFood().filter(f=>f.v).length,pars:A.getPars().length,sel:!!A.getSel(),
+│ +    lins:A.getLins().length,gen:A.getGen(),drought:A.getDrought()}));
+│ +
+│ +t('#prof is a flex:none nowrap row directly above #econ',
+│ +  /#prof\{flex:none;[^}]*white-space:nowrap/.test(html)&&
+│ +  html.indexOf('id="prof"')<html.indexOf('id="econ"'),'css/markup');
+│ +t('#prof offers four slots and two buttons, and no text input',
+│ +  (html.match(/<option>Slot \d<\/option>/g)||[]).length===4&&/id="psave"/.test(html)&&/id="pload"/.test(html)&&
+│ +  !/id="pslot"[^>]*type="text"/.test(html),'markup');
+│ +const codeOnly=src.replace(/\/\/[^\n]*/g,'');
+│ +t('the page uses no localStorage, alert, prompt or confirm',
+│ +  !/localStorage|(^|[^.\w])alert\(|(^|[^.\w])prompt\(|(^|[^.\w])confirm\(/.test(codeOnly),'code');
+│ +
+│  console.log((pass)+' passed, '+fail+' failed');
+│ … omitted 1 diff line(s) across 1 additional file(s)/section(s)
+🐍 Exec from hermes_tools import terminal  0.3s
+🐍 Exec from hermes_tools import terminal  0.2s
+🐍 Exec from hermes_tools import terminal  0.3s
+🐍 Exec from hermes_tools import terminal
+💻 $ python3 -m http.server 8765
+💻 $ '/mnt/c/Program Files/Google/Chrome/Application/chrome.exe' --headless=new --disable-gpu --no-first-run --remote-debugging-port=9222 --remote-debugging-address=0.0.0.0 --user-data-dir='C:\Temp\cellz-prof-measure' about:blank  0.2s
+🐍 Exec from hermes_tools import terminal  137.5s
+🐍 Exec from hermes_tools import terminal  0.2s
+🐍 Exec from hermes_tools import read_file, terminal  0.1s
+🐍 Exec from hermes_tools import terminal  1.6s
+🐍 Exec from hermes_tools import terminal  3.6s
+🐍 Exec from hermes_tools import terminal  1.4s
+🐍 Exec from hermes_tools import terminal  3.4s
+🐍 Exec from hermes_tools import write_file, terminal  0.3s
+🐍 Exec from hermes_tools import patch, terminal  0.6s
+🐍 Exec from hermes_tools import terminal  0.1s
+🐍 Exec from hermes_tools import terminal  0.1s
+🐍 Exec from hermes_tools import terminal  0.1s
+🐍 Exec from hermes_tools import read_file
+🐍 Exec from hermes_tools import terminal  4.1s
+🐍 Exec from hermes_tools import terminal  1.0s
+👁️ Vision Describe the bottom control panel area: is there a single "Profile" row with a Slot dropdown and Save/Load buttons just above the econ stats line? Does it look aligned and fit on one line at 430px wide? Any visual glitch?  2.8s
+🐍 Exec from hermes_tools import read_file
+🐍 Exec from hermes_tools import terminal  1.6s
+👁️ Vision In dark mode, is the Profile row (Slot dropdown, Save, Load) legible and on one line above the econ line? Are the select and buttons visually consistent with the rest of the panel?  3.8s
+  ⟳ compacting context…
+🗜️ Compacting context — summarizing earlier conversation so I can continue...
+⚠️  Session compressed 2 times — accuracy may degrade. Consider /new to start fresh.
+🐍 Exec from hermes_tools import terminal  7.9s
+🐍 Exec from hermes_tools import terminal  5.0s
+🐍 Exec from hermes_tools import terminal  0.9s
+📖 Read Cellz-DESIGN.md L82-156
+📖 Read Cellz-DESIGN.md L236-320
+📖 Read Cellz-DESIGN.md L320-399
+🐍 Exec from hermes_tools import patch  0.1s
+🐍 Exec from hermes_tools import patch
+🐍 Exec from hermes_tools import search_files
+📖 Read cellz-game.html L940-999
+🔧 Patch /home/bh/games/cellz/Cellz-DESIGN.md
+│ games/cellz/Cellz-DESIGN.md
+│ @@ -337,6 +337,61 @@
+│  | poked 7 | `9061d7be34f9b0f0` | `5dd21c376ee67535` | 10, 222 |
+│
+│  The detector was proved to bite on a scratch copy of the HTML: one `c.e += 5` appended to `move()` makes `econCheck()` report all three founders with a residual of exactly 5.0.
+│ +
+│ +### 2026-12-06 batch 5: one parameter table, start composition, profiles (PRD B)
+│ +
+│ +Three parts, no number tuned. The golden hashes are unchanged (below), which is the proof that the defaults reproduce the old literals and that no RNG draw was added or removed.
+│ +
+│ +**1. One parameter table.** The nine box parameters used to be wired one at a time, each with its own range literals and its own `oninput`/`onchange`. They are now one table:
+│ +
+│ +    // PARAMS: input id -> {path in CFG/state, min, max, integer}
+│ +    pSeed   -> seed      0..300  int     (CFG.SEED_PER_MIN)
+│ +    pCarrion-> carrion   1..99   int     (CFG.CARRION)
+│ +    pCarcap -> carcap    0..80   int     (CFG.CARCAP)
+│ +    pIfood  -> ifood     0..80   int     (START.food)
+│ +    pPlant  -> plant     6..60   int     (CFG.PLANT_BASE)
+│ +    pPrey*  -> preyHerb|preyOmni|preySec|preyApex  0..60 int  (PREY_VALUE)
+│ +
+│ +`pSpeed` is a run control (it scales `dt`), not a parameter, so it stays on the old `bindParam` and out of the table. The state lives in `PRM`, a six-part object whose `ifood` and four `prey*` keys are accessors into `START.food` and `PREY_VALUE` respectively, so the profile schema can name them without a second copy of the number. `clampParam` is the single range rule; `readParams(final, id)` reads one box (clamping, and on `final` restoring the last valid text when the field is blank or non-numeric), `writeParams()` writes all nine back, and `bindParams()` attaches the handlers. Findings:
+│ +
+│ +1. **`P` was the wrong name for the state.** The perception record passed through `strike`/`steer`/`move`/`eat`/`pressure` is already `P`; the first cut shadowed it. The state object is `PRM`.
+│ +2. **A blank field must not become `NaN`.** `+''`, `+'.'` and `+'x'` are all falsy-or-`NaN`, and the old handlers differed on this. Every entry now clamps through one function that returns the previous value for anything non-finite, and on `change`/`blur` the box is rewritten with that value so the player sees what was kept.
+│ +3. **The clamp is the schema.** Because each entry carries min/max/integer, `applyProfile` validates through the same table it writes through — a profile cannot import a value the box would have refused.
+│ +
+│ +**2. Start composition.** `CFG.FOUNDER_BIAS` (a fixed `[−.35, 0, .35]`) is gone. `START` (`{n:3, spread:.35, food:20}`) holds the founding composition, and `init()` builds the founders from it: `n` roots evenly spaced by `(i−(n−1)/2)·CFG.FOUNDER_GAP`, lean `spread·(2i/(n−1)−1)` (and `0` when `n<2`), hue from `CFG.FOUNDER_HUE[i]` or the golden angle past the table. For the defaults this is bit-identical to the old literals — the same three roots at the same three lean values — which the goldens confirm. The start-food count reads `START.food` through `PRM.ifood`, so the box and the profile cannot disagree.
+│ +
+│ +**3. Profiles.** Four slots in an array, in memory only:
+│ +
+│ +```js
+│ +{v:1, slot:1..4, seed:null|int,
+│ + params:{seed, carrion, carcap, ifood, plant, preyHerb, preyOmni, preySec, preyApex},
+│ + start:{n, spread, food}}
+│ +```
+│ +
+│ +- `captureProfile(slot)` reads the nine `PRM` values plus `START` and the current fixed seed (`null` when the world is on the clock seed).
+│ +- `canonProfile(o)` is the one validation funnel: unknown keys are dropped, a missing or unusable key takes its default (`CFG.X` for the parameters, `START_DEF` for the composition), every number is clamped through `PARAMS`, and the key order is fixed. `profileJSON` is `JSON.stringify(canonProfile(p))`, so it round-trips byte-identically; `profileFromJSON` returns `null` for anything whose `v !== 1`, including non-objects.
+│ +- `applyProfile(p)` canonicalises, writes the parameters, makes `start.food` authoritative for the founding count, sets or clears the fixed seed, clears drought and the tree overlay, and calls `init()`. `init()` already rebuilds cells, plants, carrion, toxin, parasites, lineages, selection, generation, the lineage cache, the history and the econ bins; the two things it deliberately leaves alone on a plain Restart (drought, the tree) are cleared here.
+│ +
+│ +**Determinism, proved in `harness/ui.js`.** A hash wide enough to notice a founding difference (positions, energy, genes, lineage ids and class lengths for every cell; plants; parasites; lineage count; generation) over 200 steps of 0.05 s:
+│ +
+│ +| run | hash |
+│ +|---|---|
+│ +| profile A applied, 200 steps | `86ea1632` |
+│ +| profile A applied again, 200 steps | `86ea1632` (identical) |
+│ +| profile B (seed 4, same parameters), 200 steps | `e0ff958b` (differs) |
+│ +
+│ +The leftover check is separate and blunt: a carrion pellet, a parasite, a selection, a drought flag and a phantom lineage are injected after a world is running, then the profile is re-applied — and the field holds no carrion, no parasites, no selection, three lineages, generation 1 and no drought. Findings:
+│ +
+│ +4. **`init()` alone is not enough.** A plain Restart keeps drought and the open tree on purpose (they are view/world toggles the player set). A profile load is a different world, so `applyProfile` clears both; without that, a loaded profile would inherit the previous run's drought.
+│ +5. **Byte-identical round-trip needs a canonical key order.** `JSON.stringify` preserves insertion order, so `canonProfile` builds `params` by iterating `PROF_KEYS` and never spreads the input. A round-trip through a re-parse is then string-equal, which is what the harness asserts.
+│ +6. **`v !== 1` returns `null`, not a migrated object.** There is nothing to migrate yet; guessing at a v:2 shape would be inventing the schema.
+│ +
+│ +**4. The row.** `#prof` sits directly above `#econ`, is `flex:none`, one line, 10 px type with 20 px controls and a 4 px top pad. Measured in headless Chrome with the page's layout width forced to 430 px (Chrome's headless minimum window is 500 px wide, so the measurement forces `body{max-width:430px}` and re-fires `resize`): the row is **24.0 px** tall and the field (canvas) measures 501 px with the row and 477 px without it — a cost of exactly **24 px**, the budget. Light and dark were both screenshotted at that width: the row reads as one line in both, and the controls use the same `--pan` fill and 20 px height as `#dr`/`#tr`/`#rs`.
+│ +
+│ +**No persistence, by design.** Profiles do not survive a reload: there is no `localStorage`, no `indexedDB`, no cookie and no text input — the slot number is the only identity. That is a deliberate scope cut for this batch (the brief asks for it), not an oversight: a stored profile is a stored schema, and the schema is still moving.
+│ +
+│ +**Under-specified in the brief, decided here.** (a) For `n ≠ 3` the founder lean rule and the hue rule had no specification; the even-spacing formula above is `init()`'s existing geometry generalized, and hues past `FOUNDER_HUE` use the golden angle, matching `newRoot`. (b) `start.n` had no stated bound; it is clamped to 1..16. (c) `start.spread` had no stated bound; it is clamped to 0..1, the range of the innate-lean scale. (d) `seed:null` means "continue on the clock seed", so loading such a profile does **not** reproduce a world — Restart under it will not replay; the schema's `null` is honest about that.
+│ +
+│
+│  ## Checks
+│
+🐍 Exec from hermes_tools import patch  0.1s
+🐍 Exec from hermes_tools import terminal
+📖 Read Cellz-DESIGN.md L404-407
+🐍 Exec from hermes_tools import terminal  0.2s
+🐍 Exec from hermes_tools import terminal  0.1s
+🐍 Exec from hermes_tools import patch, terminal  7.1s
+🐍 Exec from hermes_tools import terminal  9.6s
+🐍 Exec from hermes_tools import read_file, terminal  0.2s
+
+────────────────────────────────────────
+☤ Hermes
+Batch 5 is implemented, verified, and documented. Build tag is now batch5-2026-12-06.
+
+SUITES (all green, re-extracted from the current HTML)
+  conformance  146 passed, 0 failed
+  pref          12 passed, 0 failed
+  ui            80 passed, 0 failed   (was 64; +16 batch-5 checks)
+  golden         6/6 unchanged, byte-identical to the batch-4 golden.json:
+                 seed 1    c59ed1afd433e371  (10 cells, 279 events)
+                 seed 7    9148b45a4c71a6fa  (12, 320)
+                 seed 42   cc6b78937dc4f2df  (8, 330)
+                 poked-1   4118a63ff7d231c3  (28, 375)
+                 poked-7   5dd21c376ee67535  (10, 222)                 Restart under a fixed seed replays — PASS
+Total 238 assertions (146 + 12 + 80) plus 6 golden checks.
+
+PART 1 — one parameter table
+PARAMS maps input id -> {path, min, max, integer} for the nine boxes only: pSeed 0-300, pCarrion 1-99, pCarcap 0-80, pIfood 0-80, pPlant 6-60, four pPrey* 0-60, all integer. pSpeed stays on the old bindParam as a run control. One clampParam, one readParams(final, id), one writeParams(), one bindParams() replace the nine handlers. Out-of-range clamps; blank/non-finite returns the last valid value and, on change/blur, rewrites the box with that value, so no path yields NaN. State lives in PRM (renamed from a first cut that shadowed the perception argument P in strike/steer/move/eat/pressure); PRM.ifood is an accessor into START.food and the four prey* keys accessors into PREY_VALUE, so the profile schema names the same numbers, not copies.
+
+PART 2 — start composition and profiles
+CFG.FOUNDER_BIAS is gone; START = {n:3, spread:0.35, food:20} is the single founding composition, and init() generalises the old geometry: n roots spaced (i-(n-1)/2)FOUNDER_GAP, lean spread(2i/(n-1)-1) (0 for n<2), hue from FOUNDER_HUE[i] then the golden angle. At defaults this is the old literal world, which the goldens prove.
+Schema implemented exactly as specified: {v:1, slot, seed:null|int, params:{seed,carrion,carcap,ifood,plant,preyHerb,preyOmni,preySec,preyApex}, start:{n,spread,food}}, four slots in an array, nothing persisted. captureProfile, canonProfile (unknown keys dropped, missing keys defaulted from CFG/START_DEF, every value clamped through PARAMS, fixed key order), applyProfile (writes params, makes start.food authoritative, sets/clears the fixed seed, clears drought + tree, calls init()), profileJSON/profileFromJSON (rejects v!==1 with null).
+
+Determinism, measured in ui.js over 200 steps of 0.05 s with a hash covering positions, energy, genes, lineage ids, class lengths, plants, parasites, lineage count and generation:
+  profile A applied      -> 86ea1632
+  profile A applied again-> 86ea1632  (identical)
+  profile B (seed 4)     -> e0ff958b  (differs)
+Leftover check: after injecting a carrion pellet, a parasite, a selection, drought and a phantom lineage, re-applying the profile leaves no carrion, no parasites, no selection, 3 lineages, generation 1, drought false.
+
+PART 3 — the row
+#prof sits directly above #econ: flex:none, nowrap, 10 px type, 20 px controls, a <select> with four Slot N options and Save/Load styled like #dr/#tr/#rs. No prompt, no alert, no text input. Save overwrites the selected slot and toasts; Load applies it.
+
+MEASURED #prof COST: 24.0 px. Headless Chrome cannot open narrower than 500 px, so the measurement forced the page's layout width to 430 px (body max-width 430 + a resize event) and compared canvas height with and without the row: 501 px vs 477 px — exactly 24 px, i.e. on the budget, not under it. Light and dark were both screenshotted at that width; the row is one line in each and the controls match the panel.
+
+Docs: Cellz-DESIGN.md gained a "2026-12-06 batch 5" section (six numbered findings + the determinism table + the measured cost), #prof in the layout section, PRM/START/PARAMS/profile functions in the state/helpers/UI rows, the profile row in Controls, ui 64->80 and the total 222->238 in the harness table, and "No save or load" rewritten to say profiles are in memory only and do not survive a reload. No tuned number was touched; the three TODO(PRD D) items are untouched.
+
+Under-specified in the schema, decided and recorded in the doc: (a) no lean/hue rule for n!=3 (generalised the existing geometry, golden angle past FOUNDER_HUE); (b) no bound on start.n (clamped 1..16); (c) no bound on start.spread (clamped 0..1); (d) seed:null means "on the clock seed", so loading such a profile does not reproduce a world and Restart under it will not replay.
+────────────────────────────────────────
+
+Resume this session with:
+  hermes --resume local-bc9151a420424f0faab7472ff7ee61109278a5dfc1861b3f3a649825f6963023 -p loki-game
+
+Session:        local-bc9151a420424f0faab7472ff7ee61109278a5dfc1861b3f3a649825f6963023
+Duration:       10m 59s
+Messages:       94 (1 user, 92 tool calls)

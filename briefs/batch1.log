@@ -1,0 +1,150 @@
+Query: # Sonnet batch 1 — correctness fixes, no behaviour redesign
+
+Work in `/home/bh/games/cellz`. Read `Cellz-DESIGN.md` first, then 
+`cellz-game.html` in full, then
+`harness/conformance.js`. The game is one HTML file with inline CSS/JS; the 
+harness runs under
+plain `node` and must stay dependency-free.
+
+A prior review found the bugs below. Fix them, add a regression assertion for 
+each, and keep the
+three suites green. **Scope is deliberately narrow**: these are correctness and 
+safety bugs, not
+balance changes.
+
+## Fix list
+
+1. **Threat distance comparison** (`step()`, the `d<25600&&d<threat` line). `d` 
+is a squared
+   distance but `threat` holds a square root. Compare like with like; keep the 
+nearest threat.
+   Regression: two predators, far one first in `cells` order, near one must 
+still set the threat.
+2. **Carrion truthiness.** `CAN_EAT_FOOD` and the eat loop test `f.v` for 
+truthiness, so a pellet
+   with `v:0` is treated as a plant. Make an explicit carrion test (e.g. 
+`f.v!==undefined` /
+   `f.v>0` consistently — pick one and use it everywhere) and clamp the Carrion 
+box minimum to 1
+   so the state cannot arise from the UI. Regression: a carrion pellet at v=0 is
+not eaten as a
+   plant.
+3. **Plant value floor.** The `#pPlant` box allows 0 but the payout is 
+`Math.max(6,…)`. Clamp the
+   box minimum to 6 (the floor the formula already enforces) so the number shown
+is the number
+   paid. Regression: the box cannot be set below 6 through `bindParam`.
+4. **Pointer handler.** No `isPrimary`/button filter: every finger or mouse 
+button fires the tool.
+   Guard on `e.isPrimary` and, for mouse, `e.button===0`. Regression: a 
+simulated secondary
+   pointerdown does not place a cell.
+5. **Parasite tap ignores PARCAP.** The tap path adds a parasite without the cap
+that splitting
+   respects. Apply the same cap and refuse with a toast. Regression: cap+1 taps 
+produce no extra
+   parasite.
+6. **Food tool overshoot.** `#food` can push past its own cap (observed 65). 
+Clamp at the cap.
+   Regression: repeated taps stop at the cap.
+7. **farHue() never prunes `lins`.** With 300+ lineages new branches land 16.7° 
+from the parent
+   instead of 90–180°. Prune dead lineages (or compute hue distance against live
+roots only).
+   Regression: after N spawn/kill cycles the chosen hue is still far from its 
+parent.
+8. **conformance.js never exits nonzero.** It ends without 
+`process.exit(fail?1:0)`, so a failed
+   assertion still exits 0. Add it, and add one deliberate self-test documenting
+the convention in
+   `harness/README.md`.
+9. **Inspector text.** A herbivore with sense+motil shows "needs ?" for 
+Predation, and a spawn
+   herbivore shows "needs motility" though `PROF.herbivore.pred` is 0. Fix the 
+requirement text so
+   it names capabilities the class can actually learn, or says "none".
+
+## Do not touch in this batch
+
+- `learn()`'s `Math.max(c.e,30)` floor, the bite-payout overkill, the missing 
+energy ceiling —
+  these change the economy and belong to PRD D. Leave them, and leave a `// 
+TODO(PRD D)` comment
+  naming each.
+- `step()` structure, the tables, spawn genomes, prey boxes' values.
+
+## Acceptance
+
+- `node harness/extract.js` then `node harness/conformance.js`, `node 
+harness/pref.js`,
+  `node harness/ui.js` — all green, and conformance now exits nonzero on failure
+(prove it by
+  temporarily breaking one assertion, showing exit 1, then restoring).
+- Each fix has a regression assertion that fails on the old code. State per fix 
+how you proved it
+  (temporarily reverting the fix is acceptable).
+- `Cellz-DESIGN.md` updated: assertion counts, any line numbers or formulas you 
+changed, and a
+  short "2026-12-06 batch 1" note listing the nine fixes.
+- No new dependencies, no second shipped file, no `alert`/`confirm`/`prompt`, no
+`localStorage`.
+- Mobile layout unchanged: `#bar` still fits two rows at 390 px.
+
+## Report back
+
+A list of: fix → file:line changed → assertion added → suite result, plus 
+anything you found that
+was out of scope but looks wrong. Do not commit (this is not a git repo).
+
+🧠 Holographic — recalled 1 memory
+💻 $ ls -R . + 2 commands  0.2s
+💻 $ cat -n cellz-game.html | cut -c1-2500 | sed -n 1,613p  0.2s
+💻 $ ls harness + 4 commands  0.1s
+💻 $ sed -n 219,234p cellz-game.html + 9 commands  1.6s
+💻 $ sed -n 96,153p harness/ui.js + 1 command  0.1s
+💻 $ grep -n "\.v\b" cellz-game.html | cut -c1-160 + 2 commands  0.2s
+🐍 Exec import re  0.1s
+🐍 Exec p='/home/bh/games/cellz/harness/conformance.js'
+💻 $ node harness/extract.js >/dev/null + 3 commands  3.0s
+💻 $ node harness/conformance.js | grep -n "FAIL"  3.4s
+💻 $ grep -n "herbivore menu is plants only" -B12 harness/conformance.js  0.1s
+💻 $ python3 - <<'E' p='harness/conformance.js' s=open(p).read() s=s.replace("A.CAN_EAT_FOOD(H,{v:k==='carrion'?1:0})","A.CAN_EAT_FOOD(H,k==='carrion'?{v:1}:{})") open(p,'w').write(s) E for s in conformance pref ui + 2 commands  5.0s
+🐍 Exec import subprocess,shutil,os,re  35.3s
+💻 $ T=$TMPDIR/brk + 8 commands  6.3s
+🐍 Exec p='/home/bh/games/cellz/Cellz-DESIGN.md'
+💻 $ grep -n "TODO(PRD D)\|isCarrion=\|FOODCAP\|threatD\|function reqText\|isPrimary" cellz-game.html | cut -c1-110 + 4 commands  3.2s
+
+────────────────────────────────────────
+☤ Hermes
+All nine fixes are in and the three suites pass: conformance 110, pref 12, ui 52, which is 174 assertions (up from 154). I did not re-measure the 390 px layout. I only edited two min attributes in the markup and left the #bar markup and CSS alone.
+
+Each fix was proved by reverting it alone in a scratch copy of the game and the harness, then confirming its new assertions fail there. Every revert failed as expected.
+
+| # | Fix | Where in cellz-game.html | Regression assertion and result with the fix reverted |
+|---|---|---|---|| 1 | Threat distance | step() ~l.312 and 318: new threatD holds the squared distance for the comparison, threat keeps the root | conformance: with the far predator first in cells, the prey's speed was 30.3 against the expected 38.1 |
+| 2 | Carrion test | const isCarrion=f=>f.v!==undefined, ~l.238, used everywhere f.v was tested; Carrion box min 0→1 | conformance, 4 assertions: a herbivore on a v:0 pellet gained 31 energy and the pellet disappeared; ui: the Carrion box reached 0 |
+| 3 | Plant value floor | #pPlant min 0→6 | ui: box 0 gave 0 and box 3 gave 3 through bindParam || 4 | Pointer handler | ~l.580: ignores isPrimary===false and a mouse button!==0 | ui: a right-button tap and a second-finger tap each placed a cell || 5 | Parasite tap cap | ~l.588: refuses with a "parasite limit reached" toast at PARCAP | ui: PARCAP+3 taps gave 15 parasites || 6 | Food tool cap | ~l.586: new FOODCAP=60 (l.88), adds min(6, room) | ui: a tap at 59 plants gave 65 |
+| 7 | farHue() | now measures against living lineages only | conformance: after 400 dead lineages the worst case is 178° from the parent with the fix; without it, 0° |
+| 8 | Exit code | conformance.js ends with process.exit(fail?1:0) | see below |
+| 9 | Inspector text | new reqText(c,s) before renderInsp: a capability with class weight 0 reads "none (… cannot learn this)", otherwise the unmet prerequisites, otherwise "none" | ui: the sense+motil herbivore showed "needs ?" and the spawn herbivore showed "needs motility" |
+
+Fix 8 proof: In a scratch copy I changed one expected value in conformance.js. It printed FAIL apex Reasoning capacity, summarised 109 passed, 1 failed, and exited 1. The real file is untouched. There is also a permanent self-test that re-runs conformance with CELLZ_SELFTEST_FAIL=1 and requires exit 1. harness/README.md documents it.Other changes you should know about:
+- An existing conformance assertion ("herbivore menu is plants only") encoded the old bug by using {v:0} as its plant pellet. I changed it to use {}.
+- The existing ui pointer test now sends isPrimary and button:0.
+- The ui mock now reads min/max from the real HTML, so the box-floor tests check the shipped attributes.
+- The three // TODO(PRD D) comments are in: the learn() floor, the bite overkill and the missing energy ceiling. Behaviour is unchanged.
+- Cellz-DESIGN.md has the new counts, the Carrion and Plant ranges, the Food and Parasite caps, the farHue rule and a "2026-12-06 batch 1" section.
+
+Out of scope but looks wrong:
+- Because farHue now ignores dead lineages, a newcomer can take a hue matching a lineage that died in the last ~160 s. That lineage's band is still on the chart, so the two bands can look alike. The alternative is to keep recent lineages in the comparison.- The Plant value box tooltip still says "max(6, …)". It is accurate now, but the floor is also enforced in two places (the box and the formula).
+- FOODCAP is 60 for the Food tool, but the seeder stops at 30 plants. So the player can exceed the natural cap, which was already true before this batch.- Nothing else in lins or lcache is pruned, so both still grow without bound over a very long run.
+
+I did not commit, as instructed. Pre-change copies are in archive/ (cellz-game-2026-12-06-batch1-prev.html, Cellz-DESIGN-2026-12-06-batch1-prev.md, 2026-12-06-batch1-pre-harness/).
+────────────────────────────────────────
+
+Resume this session with:
+  hermes --resume local-44035a1f41e6a2b7961b26ec8bce8a716dec40526213671a23aceb3d0ffbd5d5 -p loki-game
+
+Session:        local-44035a1f41e6a2b7961b26ec8bce8a716dec40526213671a23aceb3d0ffbd5d5
+Duration:       3m 28s
+Messages:       31 (1 user, 29 tool calls)

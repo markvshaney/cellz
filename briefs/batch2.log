@@ -1,0 +1,295 @@
+Query: # Sonnet batch 2 — modularity in place (behaviour-preserving)
+
+Work in `/home/bh/games/cellz`. Read `Cellz-DESIGN.md`, then `cellz-game.html` 
+in full, then the
+four harness files. This batch follows a prior review's PRD A. **Behaviour must 
+not change** —
+this is the refactor that makes every later balance experiment measurable, not a
+redesign.
+
+Batch 1 is already applied (110 / 12 / 52 assertions, `process.exit` in 
+conformance, `isCarrion`,
+`threatD`, `FOODCAP`, `reqText`). Do not undo any of it.
+
+## Do these in this order
+
+**1. Seeded RNG.** Replace `Math.random` with a seeded generator (mulberry32 is 
+fine). Keep the
+existing `R(a,b)` signature and call sites. Seed sources, in order: an explicit 
+`setSeed(n)` used
+by tests, `?seed=` on the URL, otherwise `Date.now()`. `init()` must reseed so 
+Restart is
+reproducible under a fixed seed.
+
+**2. Golden trace, captured BEFORE the refactor.** Add `harness/golden.js`: it 
+loads the extracted
+script (same vm/stub approach as `conformance.js`), calls `setSeed(s)`, 
+`init()`, then steps
+300 simulated seconds at a fixed dt with no rendering, and prints a state hash 
+(cells: lineage id,
+x, y rounded, energy rounded, skills; food count and positions rounded; a 
+running event count).
+Capture hashes for seeds `1, 7, 42` into `harness/golden.json`. This file is the
+proof that step 3
+changes nothing.
+
+**3. CFG and FEAT.** Move every tunable literal into one `CFG` object (grep the 
+constants block and
+the inline numbers in `step()`: speeds, radii, thresholds, gains, caps, 
+timings). Keep the current
+names as `CFG` fields where a name already exists. Add `FEAT` — one boolean per 
+optional rule,
+default `true` for everything that is live today, so default behaviour is 
+unchanged. Anything that
+was a `const` used by the harness must remain reachable through the existing 
+`consts` export.
+
+**4. Split `step()`.** Break it into named phase functions —
+`environment · perceive · strike · steer · move · eat · pressure · learnDivide ·
+parasites · reap`
+— called in that order from `step(dt)`. Move state into an explicit `world` 
+object only if it does
+not change the numbers; if in doubt, leave the module-level `let`s alone. Keep 
+the exact strings
+the harness replaces (`init();requestAnimationFrame(loop);`) valid: the three 
+suites patch that
+snippet, so a renamed boot line breaks all of them.
+
+**5. Prove it.** Re-run `harness/golden.js` for the same three seeds. Every hash
+must be identical
+to step 2. If a hash moves, the refactor changed behaviour; find it, don't 
+regenerate the file.
+Report per seed: match or not.
+
+**6. Close the mutant holes the review named.** Add conformance assertions that 
+fail when:
+`BUDGET` ≠ 12, `KIN_DEPTH` ≠ 2 (and drop the `ROOT` remap so real tree kinship 
+is exercised),
+`PRED_UPKEEP` ≠ .3, `SETTLE` ≠ 2, carrion rot disabled, `PLANT_YIELD.secondary` 
+≠ .5, the
+`−2·pred` term removed, new-lineage chance ≠ 50%. Call `draw()` and 
+`renderInsp()` once in
+`ui.js` so a throwing render is caught.
+
+## Constraints
+
+- One HTML file, no dependencies, no build step, no `localStorage`, no 
+`alert`/`confirm`/`prompt`.
+- Mobile layout and both colour schemes untouched.
+- `toast()` calls inside the sim: keep calling it (it is stubbed in the 
+harness). Do not move them
+  into a queue yet.
+- Design doc updated in the same pass: new counts, `CFG`/`FEAT` described, 
+`harness/golden.js` in
+  the harness table, and a "2026-12-06 batch 2" section.
+- Leave the three `TODO(PRD D)` items alone.
+
+## Acceptance
+
+- `node harness/extract.js` then conformance / pref / ui / golden — all green, 
+conformance still
+  exits nonzero on failure (the batch-1 self-test must keep passing).
+- Golden hashes identical before and after the refactor, reported per seed.
+- A short table: what moved where, which assertions were added, which mutant now
+dies.
+- No commit (not a git repo).
+
+## Report back
+
+Anything you found while moving code that changes the economy or fixes a latent 
+bug — describe it,
+do not fix it in this batch unless it is a crash.
+
+💻 $ ls -la . harness + 2 commands  0.3s
+📖 Read cellz-game.html
+💻 $ cat extract.js README.md + 6 commands  0.2s
+💻 $ mkdir -p archive/2026-12-06-batch2-pre + 8 commands  2.3s
+🐍 Exec p='/home/bh/games/cellz/cellz-game.html'
+✍️ Write /home/bh/games/cellz/harness/golden.js
+│ games/cellz/harness/golden.js
+│ @@ -0,0 +1,78 @@
+│ +// Golden trace: a seeded 300-simulated-second replay of the real init() founders, reduced to a
+│ +// state hash. harness/golden.json holds the hashes captured BEFORE the batch-2 refactor; a
+│ +// behaviour-preserving change must reproduce them bit for bit.
+│ +//
+│ +//   node harness/golden.js            compare against golden.json (exit 1 on any mismatch)
+│ +//   node harness/golden.js --capture  (re)write golden.json -- only for a deliberate behaviour change
+│ +//
+│ +// Uses only setSeed / init / step plus read access to cells, food, lins and a toast counter, so
+│ +// it survives internal renames of everything else.
+│ +const fs = require('fs'), vm = require('vm'), path = require('path'), crypto = require('crypto');
+│ +const SEEDS = [1, 7, 42], DT = 1 / 20, SECONDS = 300, CHECK_EVERY = 60;
+│ +const GOLDEN = path.join(__dirname, 'golden.json');
+│ +const raw = fs.readFileSync(path.join(__dirname, 'cellz.js'), 'utf8');
+│ +const noop = () => {};
+│ +const fakeCtx = () => new Proxy({}, { get: (t, p) => p in t ? t[p] : noop, set: (t, p, v) => { t[p] = v; return true } });
+│ +const el = () => ({ style: {}, classList: { add: noop, remove: noop, toggle: noop }, addEventListener: noop, getContext: fakeCtx,
+│ +  getBoundingClientRect: () => ({ width: 390, height: 620, left: 0, top: 0 }), set innerHTML(v) {}, get innerHTML() { return '' }, dataset: {}, textContent: '' });
+│ +
+│ +function load() {   // a fresh world per seed: nothing leaks between runs
+│ +  const src = raw.replace('init();requestAnimationFrame(loop);',
+│ +    `init(); globalThis.__api = { setSeed, init, step: (dt) => step(dt), countToasts: (f) => { toast = f },
+│ +       get cells() { return cells }, get food() { return food }, get lins() { return lins } };`);
+│ +  if (src === raw) throw new Error('boot line not found');
+│ +  const sb = { document: { getElementById: el, querySelectorAll: () => [] }, addEventListener: noop, requestAnimationFrame: noop,
+│ +    devicePixelRatio: 2, performance: { now: () => 0 }, Math, Object, Set, Map, Proxy, Float32Array, console, setTimeout: noop, clearTimeout: noop };
+│ +  sb.globalThis = sb; vm.createContext(sb); vm.runInContext(src, sb);
+│ +  return sb.__api;
+│ +}
+│ +
+│ +const r2 = v => Math.round(v * 100) / 100;
+│ +function snapshot(A, events) {
+│ +  const cells = A.cells.map(c => [c.lin, r2(c.x), r2(c.y), r2(c.e), c.sk]);
+│ +  const food = A.food.map(f => [r2(f.x), r2(f.y), f.v === undefined ? 'p' : 'c']);
+│ +  return JSON.stringify({ cells, food, events, lins: A.lins.length });
+│ +}
+│ +const sha = s => crypto.createHash('sha256').update(s).digest('hex').slice(0, 16);
+│ +
+│ +function run(seed, A = load(), restartOf = null) {
+│ +  let events = 0; A.countToasts(() => { events++ });
+│ +  A.setSeed(seed); A.init();
+│ +  const checks = [];
+│ +  const steps = Math.round(SECONDS / DT), every = Math.round(CHECK_EVERY / DT);
+│ +  for (let i = 1; i <= steps; i++) {
+│ +    A.step(DT);
+│ +    if (i % every === 0 && i !== steps) checks.push(sha(snapshot(A, events)));
+│ +  }
+│ +  return { hash: sha(snapshot(A, events)), events, cells: A.cells.length, food: A.food.length, lineages: A.lins.length, checks };
+│ +}
+│ +
+│ +const results = {};
+│ +for (const s of SEEDS) results[s] = run(s);
+│ +
+│ +let fail = 0;
+│ +const note = (ok, msg) => { if (!ok) fail++; console.log((ok ? 'PASS  ' : 'FAIL  ') + msg) };
+│ +
+│ +if (process.argv.includes('--capture')) {
+│ +  fs.writeFileSync(GOLDEN, JSON.stringify({ dt: DT, seconds: SECONDS, seeds: results }, null, 2) + '\n');
+│ +  for (const s of SEEDS) console.log(`captured seed ${s}: ${results[s].hash}  (${results[s].cells} cells, ${results[s].events} events)`);
+│ +  process.exit(0);
+│ +}
+│ +
+│ +const gold = JSON.parse(fs.readFileSync(GOLDEN, 'utf8'));
+│ +for (const s of SEEDS) {
+│ +  const g = gold.seeds[s], r = results[s];
+│ +  const match = g && g.hash === r.hash;
+│ +  note(match, `seed ${s}: ${match ? 'MATCH' : 'MISMATCH'}  ${r.hash} vs golden ${g && g.hash}  (${r.cells} cells, ${r.events} events)`);
+│ +  if (!match && g) {
+│ +    const i = r.checks.findIndex((h, k) => h !== g.checks[k]);
+│ +    console.log(i < 0 ? '      diverges in the final 60 s' : `      first divergent checkpoint: t=${(i + 1) * CHECK_EVERY} s`);
+│ +  }
+│ +}
+│ +// Restart reproducibility: re-seeding and calling init() on a world that already ran must replay it.
+│ +{
+│ +  const A = load(); run(7, A); const again = run(7, A);
+│ +  note(again.hash === results[7].hash, 'Restart under a fixed seed replays the same world (seed 7 run twice in one page)');
+│ +}
+│ +console.log(fail ? `\n${fail} golden check(s) FAILED` : '\ngolden: all seeds match');
+│ +process.exit(fail ? 1 : 0);
+💻 $ node harness/extract.js >/dev/null + 6 commands  8.6s
+💻 $ python3 - <<'E' p='harness/golden.js' s=open(p).read() s=s.replace("""get cells() { return cells }, get food() { return food }, get lins() { return lins } };`);""","""get cells() { return cells }, get food() { return food }, get lins() { return lins }, get tox() { return tox }, get pars() { return pars }, mkPar, spawnCell, setDrought: (v) => { drought = v }, setSeedRate: (v) => { seedRate = v } };`);""") s=s.replace("function run(seed, A = load(), restartOf = null) {","""// "poke": the player intervenes at fixed times, so the paths a bare colony never reaches (toxin, // parasites, spawned predators, carrion, drought, cooperation via trades) are in the hash too. function poke(A, t) { if (t === 20) { A.tox.push({ x: 195, y: 310, r: 45, life: 30 }); for (let i = 0; i < 3; i++) A.pars.push(A.mkPar(150 + i * 30, 280)) } if (t === 40) { A.spawnCell('herbivore', 100, 300); A.spawnCell('omnivore', 300, 300); A.spawnCell('secondary', 200, 200); A.spawnCell('apex', 200, 400) } if (t === 100) A.setDrought(true); if (t === 140) A.setDrought(false); if (t === 160) { A.setSeedRate(150); A.pars.push(A.mkPar(100, 100)) } } function run(seed, A = load(), poked = false) {""") s=s.replace(""" A.step(DT); if (i % every""",""" if (poked && i % Math.round(1 / DT) === 0) poke(A, i * DT); A.step(DT); if (i % every""") s=s.replace("""const results = {}; for (const s of SEEDS) results[s] = run(s);""","""const results = {}; for (const s of SEEDS) results[s] = run(s); const POKED = [1, 7]; for (const s of POKED) results['poked-' + s] = run(s, load(), true);""") s=s.replace("""const gold = JSON.parse(fs.readFileSync(GOLDEN, 'utf8')); for (const s of SEEDS) {""","""const gold = JSON.parse(fs.readFileSync(GOLDEN, 'utf8')); for (const s of [...SEEDS, ...POKED.map(x => 'poked-' + x)]) {""") s=s.replace(" note(match, `seed ${s}:"," note(match, `${typeof s === 'number' ? 'seed ' : ''}${s}:") s=s.replace("const SEEDS = [1, 7, 42]","const SEEDS = [1, 7, 42]") s=s.replace("for (const s of SEEDS) console.log(`captured seed ${s}: ${results[s].hash}","for (const s of Object.keys(results)) console.log(`captured ${s}: ${results[s].hash}") open(p,'w').write(s) E node harness/golden.js --capture + 1 command  10.1s
+🐍 Exec import re
+✗ Exec p='/home/bh/games/cellz/cellz-game.html' [Traceback (most recent call last):
+  File "/h...]
+🐍 Exec p='/home/bh/games/cellz/cellz-game.html'
+🐍 Exec p='/home/bh/games/cellz/cellz-game.html'
+🐍 Exec import re  8.0s
+💻 $ sed -n 300,425p conformance.js + 3 commands  0.1s
+💻 $ grep -n -i "KIN_DEPTH" FABLE-REVIEW-2026-12-06.md briefs/*.md Cellz-DESIGN.md harness/*.js | cut -c1-300
+💻 $ sed -n 80,135p conformance.js + 1 command  0.1s
+🐍 Exec h='/home/bh/games/cellz/harness/conformance.js'
+🐍 Exec h='/home/bh/games/cellz/harness/conformance.js'  6.4s
+🐍 Exec import re,subprocess,os
+🐍 Exec add=r"""  2.3s
+🐍 Exec import subprocess,shutil,os  104.3s
+🐍 Exec import subprocess,re  0.1s
+🐍 Exec import re,subprocess
+✗ $ sed -i 's/(about 46 KB, vanilla JS/(about 57 KB, vanilla JS/' Cellz-DESIGN.md + 6 commands  7.9s [exit 1]
+
+────────────────────────────────────────
+☤ Hermes
+Batch 2 is done. All four suites are green and conformance still exits nonzero on failure (the batch-1 self-test passes). All five golden hashes match the pre-refactor capture. Nothing is committed, since it isn't a git repo, and the pre-edit files are in archive/2026-12-06-batch2-pre/.
+
+Golden per seed (state hash after 300 simulated seconds at fixed dt, captured after step 1 and before the refactor):
+
+| run     | hash             | result |
+|---------|------------------|--------|
+| seed 1  | 6b1d723c75383520 | match  |
+| seed 7  | 81a218e1eadf7681 | match  |
+| seed 42 | a9c1d9deaaa42e94 | match  |
+| poked-1 | 0d233c8370ba5ed5 | match  |
+| poked-7 | 9061d7be34f9b0f0 | match  |
+
+- Poked runs (my addition): a bare colony never reaches toxin, parasites, spawned predators, drought or carrion, so I added two runs that intervene at fixed times. They were captured before the refactor too.
+- Restart check: a sixth check confirms that re-running seed 7 in the same page replays the same world.Counts: conformance 135 (was 110), pref 12, ui 58 (was 52), plus the 6 golden checks.What moved where
+- Constants: the constants block and the inline numbers in step, divide, learn, init and the taps are now CFG fields. The consts export reads from CFG, and the harness hooks were updated for it.
+- FEAT: 22 booleans, all true.- step(): it now runs environment, then per cell perceive → strike → steer → move → eat → pressure → learnDivide, then parasites and reap. I added one extra helper, record, for the history sample.
+- Single loop: the per-cell phases stay in one loop, because one cell's bite or meal changes what the next cell sees. Running each phase over all cells would have changed the numbers. r and hungry stay frozen at the start of each cell's turn, as before.
+- learnNeed(c,s): one helper replaces the learn threshold that was duplicated in step and renderInsp.- Boot line: init();requestAnimationFrame(loop); is unchanged.- world object: I did not move state into one.
+- RNG: rnd() is mulberry32. setSeed(n) takes precedence over ?seed=, which takes precedence over the clock. I checked the URL path in vm. init() rewinds the stream only when the seed is explicit, so a clock-seeded Restart still gives a fresh world.Mutants killed (each checked by editing a scratch copy and running all suites)
+
+mutant: BUDGET 24
+killed by: "BUDGET is 12", and an 11-level versus 12-level can() / give()
+  check
+Column 3:
+Column 4:
+Column 5:
+────────────────────────────────────────
+mutant: KIN_DEPTH 0 and 2
+killed by: "KIN_DEPTH is 1", plus tree-distance and canEatCell assertions on a
+  real lineage tree (0→3→4, 0→5)
+Column 3:
+Column 4:
+Column 5:
+────────────────────────────────────────
+mutant: PRED_UPKEEP 3
+killed by: a drain assertion with a literal 3.1/s for pred 2
+Column 3:
+Column 4:
+Column 5:
+────────────────────────────────────────
+mutant: SETTLE 0 and 3
+killed by: a death leaves a pellet with t of 2; it is uneaten at 1.5 s and
+  eaten at 2.5 s
+Column 3:
+Column 4:
+Column 5:
+────────────────────────────────────────
+mutant: carrion rot off
+killed by: present at 24 s, gone at 26 s
+Column 3:
+Column 4:
+Column 5:
+────────────────────────────────────────
+mutant: PLANT_YIELD.secondary 1
+killed by: secondary plant meal of 10.5
+Column 3:
+Column 4:
+Column 5:
+────────────────────────────────────────
+mutant: −2·pred term removed
+killed by: omnivore plant meal of 23
+Column 3:
+Column 4: new-lineage chance 50%
+Column 5: 3000 seeded divisions land at about 6%
+────────────────────────────────────────
+mutant: throwing draw() or renderInsp()
+killed by: ui.js render smoke
+Column 3: Every non-render mutant also fails golden. The ROOT remap is
+  removed, and all lineage ids in the tests are real.
+Column 4:
+Column 5:
+
+Findings (described, not fixed)1. The brief's KIN_DEPTH ≠ 2 doesn't match the code. The shipped value, the design doc and the review's mutant are all 1. I asserted 1, which kills both 0 and 2. Setting it to 2 would make siblings kin, which is a behaviour change.2. Restart wasn't reproducible, so I made one tiny change. init() never reset spawnT, so leftover seeding timer carried into the next world. I reset it, as the Restart-reproducibility requirement needed. A fresh load is identical, which the golden hashes confirm. A mid-play Restart now starts seeding at 0 instead of up to 1.5 s in.
+3. Learning can bring a dying cell back (economy). learn() raises energy to at least 30. A cell that toxin or starvation took to 0 or below earlier in the same turn can still learn, get that refill and divide, so it escapes death. This is the existing TODO(PRD D) floor, but the revival side effect is unflagged.
+4. Rendering changes the simulation. ui() calls diet(c) every frame, and diet() ratchets c.cls. A rendered run and a headless run can therefore diverge slightly, and the golden hashes only cover headless.5. Spawning and restarting shift the RNG stream. farHue makes 72 R() calls per new lineage, and newRoot makes one more, so a Spawn or Restart tap changes every later random draw.6. Not moved: the farHue search grid, drawing numbers and the 6.28 angle range stay as literals.
+
+The design doc is updated: new counts, CFG and FEAT, golden.js in the harness table, and a "2026-12-06 batch 2" section.
+────────────────────────────────────────
+
+Resume this session with:
+  hermes --resume local-9c02d88b7d2e0e9babf23a565ffb718f924c450457ae5a9d7e9fc4dac3a7f19c -p loki-game
+
+Session:        local-9c02d88b7d2e0e9babf23a565ffb718f924c450457ae5a9d7e9fc4dac3a7f19c
+Duration:       9m 26s
+Messages:       49 (1 user, 47 tool calls)

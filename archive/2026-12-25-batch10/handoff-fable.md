@@ -1,0 +1,56 @@
+# Handoff — Cellz PRD discussion with Fable 5.2
+
+**Date:** 2026-12-25 · **Build:** `batch10-2026-12-25-brain` · **Status:** playable; genes code for organs and Reasoning runs on a heritable neural network.
+
+## State of the build (verified)
+
+- One file: `cellz-game.html` (~90 KB, vanilla JS, canvas, no external scripts/fonts/images).
+- Suites: conformance **187**, pref **12**, ui **80** — all green, exit 0; golden **6/6** match at batch-10.
+- Organism rendering (2026-12-25, visual only): cells are membrane/nucleus/organelle bodies with class-shaped outlines (round alga, teardrop, spindle, lobed amoeba) and capability appendages; plants, carrion, parasites and toxin zones also have organic forms. Render path is read-only and RNG-free; details in `Cellz-DESIGN.md` → **Organism rendering (2026-12-25)**.
+- World ledger (2026-12-15, golden-neutral): `harness/world.js` + `worldWindow()` — closure `stock Δ = sun + minted − destroyed` holds to 1e-8 over 24 seeds × 150 s (plain and played).
+- Day/night (2026-12-15, deliberate behaviour change): a 60 s day with 30 s light / 30 s dark; plant seeding happens only in daylight, `PRM.seed` kept as the daily mean, `FEAT.dayNight` turns the cycle off. 0/24 extinctions over 300 s; info line shows ☀ day / ☾ dark.
+- Plant growth (2026-12-15, deliberate behaviour change): a plant is `{x,y,e}`; seeds enter at `PLANT_SEED:4`, capture sunlight in daylight at `(PRM.plant−4)/PLANT_GROW:2` E/s up to the Plant value cap, and eating pays only what the plant holds (`min(e, demand)×yield`), with `plantLoss` sink and `plantEat` xfer; `FEAT.plantGrowth` off restores mint-at-eat. 0/24 extinctions over 300 s, cells 10.8 vs 12.1 at 150 s.
+- Golden: **6/6** match at batch-10 (recaptured 2026-12-25 for the organ genome and the brain; before/after hash chains in `Cellz-DESIGN.md`).
+- Organ genome (2026-12-25, deliberate behaviour change): one inherited genome, loci are organ genes (`g.cap[cap]` copies build that organ; `ORGAN_NAME`; `organCaps`), four morphology loci `size/shape/tint/frill` drive radius, elongation, lobing and hue, brain weights in `g.brain`; `express(g)` returns `{organs, sk, tr, brain}`; `inherit` mutates one locus at `CFG.MUT_P`; `FEAT.genome` off restores the batch-8 learning rules. Learning meters stay 0 and `mint learnFloor` is 0.
+- Brain (2026-12-25, deliberate behaviour change): Reasoning builds a feed-forward neural net, `brainH(reason)=2·reason` neurons, weights inherited and mutable (`CFG.BRAIN_MUT`), output modulates steering (`CFG.BRAIN_DRIVE`), drawn as a bilobed purple brain; `FEAT.brain` gates it. With `FEAT.genome:false` the brain still steers, so the batch-8 hashes are no longer reproduced.
+- Determinism: proved in `harness/ui.js` — profile A applied twice hashes identically, profile B differs (the batch-5 recorded hashes `86ea1632`/`e0ff958b` predate plant growth).
+- `#prof` row measured at a true 430 px viewport: **24.0 px**, field loses exactly 24 px.
+- Snapshot: `archive/2026-12-25-batch10/`; playable copy in Windows Downloads as `cellz-batch10.html` (static — the live copy is the served page).
+- Served on the tailnet at `http://100.116.108.104:8090/cellz-game.html` by the systemd user unit `cellz-serve.service`, which runs `live-server.py` (port 8090): `no-store` headers plus an SSE `/__livereload` channel so edits to project HTML/CSS/JS reload open pages within ~0.3 s.
+
+Done in batches 1–5: seeded RNG and reproducible restarts; energy ledger (`gain`/`spend`, economy checks); one `PARAMS` table driving all nine parameter boxes; `START` founding composition; four in-memory profile slots (`captureProfile`/`applyProfile`/`profileJSON`/`profileFromJSON`); `FEAT` flags for optional rules.
+
+Outstanding and deliberately untouched: three `TODO(PRD D)` items — learn-floor `Math.max(c.e,30)`, overkill payout, no energy ceiling.
+
+## The architectural question I want discussed (implemented in batch 9–10: `inherit`/`express` seam, `FEAT.genome`/`FEAT.brain` gates, organs as the phenotype).
+
+Before more PRD work I want the biological systems — inheritance, organs, senses, defense, reproduction — treated as one architectural question, not a feature list.
+
+The worry: replacing the inheritance mechanism (genes, mutation, exchange, epigenetics, sexual vs. clonal) must not ripple into learning, class ratchet, predation, or the harness. My inclination is a **phenotype contract**: a fixed set of expressed traits the simulation consumes, with inheritance as one implementation behind it.
+
+Sketch:
+
+```
+inherit(parents, rng) -> genome        // mechanism-specific; only this module knows the encoding
+express(genome) -> traits              // the contract; fixed key set
+```
+
+Consumers (divide, learn, dscore, canTarget, draw) read **only** `traits`, never the genome. Today the matching fields are `bias`, `sk` (capability levels), `cls`, `gn`, plus the ratchet/pressure rules inside `learn()` and `divide()`.
+
+## Four questions for Fable
+
+1. **Is the seam right?** `inherit` + `express` with a rule that no consumer reads the genome. Or is a different boundary better given the existing `PARAMS`/`FEAT` patterns?
+2. **Phenotype contract first, or genome first?** I lean contract-first: freeze what the sim may read, so every alternative inheritance mechanism must emit the same trait object and swapping is provably safe.
+3. **Does it survive the one-file constraint?** ES modules do not load from `file://` on Android, so "module" here means a self-contained section with a narrow interface and contract tests — unless the phase-3 build step should move earlier.
+4. **What must the harness prove?** My proposal: (a) swapping inheritance implementations leaves the default world hash unchanged; (b) one alternate mechanism (e.g. Mendelian) changes outcomes predictably with zero consumer edits; (c) contract tests assert trait keys, not encodings.
+
+## Two things that change the answer
+
+- **PRD D comes first.** The three energy TODOs mean the fitness signal is still slightly wrong; inheritance work done before that will need rebasing.
+- **Sequencing gap.** The review's own plan needs a seeded `mixed.js` (16 runs, 150 s) before any balance work can be judged. That harness does not exist yet.
+
+## Also to ratify
+
+- `seed:null` currently means "clock seed, no replay," so such a profile cannot reproduce its world. Accept, or refuse at Save?
+- Batch 5 invented bounds: `start.n` 1..16, `start.spread` 0..1. Ratify or replace.
+- Golden-hash policy for PRD D: behaviour change is legitimate, so it needs an explicit `--capture` protocol with before/after hashes.
